@@ -30,8 +30,8 @@ libraryDependencies ++= Seq(
   "dev.zio" %% "zio-logging"            % "2.5.5",
   "dev.zio" %% "zio-direct"             % "1.0.0-RC7",
   "dev.zio" %% "zio-http"               % "3.12.0",
-  "com.jamesward" %% "zio-http-mcp"     % "0.16.1",
-  "com.jamesward" %% "zio-mavencentral" % "0.18.0",
+  "com.jamesward" %% "zio-http-mcp"     % "0.16.2",
+  "com.jamesward" %% "zio-mavencentral" % "0.19.0",
   // Previously transitive via zio-mavencentral <= 0.5.4; now declared
   // directly because zio-mavencentral dropped its zip dep.
   "dev.zio" %% "zio-streams-compress-zip" % "3.0.1",
@@ -58,5 +58,5 @@ Test / run / mainClass := Some("TestApp")
 // SkillsJars — Agent Skills unpacked onto the filesystem (see AGENTS.md).
 // Declared in the plugin's `Skills` config so they stay off the compile/runtime classpath.
 skillsJarsOutputDir := Some(file(".kiro/skills"))
-libraryDependencies += "com.jamesward" % "skills" % "0.0.27" % Skills
+libraryDependencies += "com.jamesward" % "skills" % "0.0.29" % Skills
 
