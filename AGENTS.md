@@ -22,4 +22,5 @@ add the dependency to `build.sbt` with `% Skills`, then re-run extraction.
 - Full validation: `./sbta "Test / compile; testFull; stage"` (server application).
 - Exception: CI (`.github/workflows`) uses Java 17 rather than the Skill's Java 25 default; it was left unchanged by maintenance and needs a human decision.
 - MCP server `sbta` (this build's `./sbta --mcp`, configured in `.mcp.json` and `.kiro/settings/mcp.json`, approved in `.claude/settings.json`): use it for all sbt work: `compile`, `test` (`full` for all), `run`, `check` after editing Scala 3 sources, `glob-search` / `inspect` / `symbol-location` for symbols, `sbt-task` for any other command. Its tools are deferred in Claude Code: load them with ToolSearch (search `sbta`). If it's unavailable, say so and use `./sbta <command>`. Logs: `project/target/sbta/mcp.log`.
-- Maintenance routine: `.factory/MAINTENANCE.md` (weekly), following the `zen-of-projects` Skill.
+- Maintenance routine: `.factory/MAINTENANCE.md` (weekly), following the `zen-of-maintenance` Skill.
+- Exception: `org.eclipse.jgit` stays on 7.x: 8.x needs Java 21 and CI runs Java 17.
