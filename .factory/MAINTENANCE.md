@@ -31,9 +31,14 @@ Merging: in a cloud session, merge with the GitHub tools' merge, `mcp__github__m
 instead, as the routine's saved prompt allows: `gh api -X PUT 'repos/{owner}/{repo}/pulls/<n>/merge'
 -f merge_method=squash -f sha=<the head commit's full 40-character sha>`. Don't use `gh pr merge` or
 `gh pr`/`gh issue` subcommands in a cloud session: they use GraphQL, which the GitHub proxy rejects;
-use `gh api` REST calls. If a merge is denied anyway, don't retry it another way: add the
-`needs-human` label (the `claude/factory-sync` PR stays unlabeled, as above), say so in the report,
-and go on with the rest of the run. A denied merge doesn't end the run; steps 8 and 9 still apply.
+use `gh api` REST calls. Make the merge its own tool call, after a separate call has shown every
+check completed with `success`. Never put it in the same command as the check (`check && merge` or
+`check; merge`): the merge then runs whatever the checks say, and the classifier denies it as
+"Destructive or Unwanted Actions" (rss2mcp#11, 2026-12-11, chained right after a poll that showed
+the checks still running). If a merge is denied anyway, don't retry it another way and don't add
+`needs-human`: a denied merge isn't a decision for the owner, and the next run decides the PR again
+and merges it. Say so in the report and go on with the rest of the run. A denied merge doesn't end
+the run; steps 8 and 9 still apply.
 
 Branches: a cloud routine session names one branch for its work (`claude/<name>-<id>`), and each
 run gets a new one. The routine's saved prompt also allows pushing to the open rolling PR's head
