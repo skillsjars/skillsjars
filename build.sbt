@@ -31,17 +31,17 @@ libraryDependencies ++= Seq(
   "dev.zio" %% "zio-direct"             % "1.0.0-RC7",
   "dev.zio" %% "zio-http"               % "3.12.0",
   "com.jamesward" %% "zio-http-mcp"     % "0.16.2",
-  "com.jamesward" %% "zio-mavencentral" % "0.19.0",
+  "com.jamesward" %% "zio-mavencentral" % "0.20.0",
   // Previously transitive via zio-mavencentral <= 0.5.4; now declared
   // directly because zio-mavencentral dropped its zip dep.
-  "dev.zio" %% "zio-streams-compress-zip" % "3.0.1",
+  "dev.zio" %% "zio-streams-compress-zip" % "3.0.2",
 
   "org.eclipse.jgit" % "org.eclipse.jgit" % "7.8.1.202611041320-r",
 
   "org.scala-lang.modules" %% "scala-xml" % "2.5.0",
   "org.virtuslab" %% "scala-yaml" % "0.3.3",
-  "dev.zio" %% "zio-config"           % "4.1.2",
-  "dev.zio" %% "zio-config-typesafe"  % "4.1.2",
+  "dev.zio" %% "zio-config"           % "4.1.3",
+  "dev.zio" %% "zio-config-typesafe"  % "4.1.3",
 
   "org.webjars" % "webjars-locator-lite" % "1.1.5",
   "org.webjars.npm" % "tailwindcss__browser" % "4.3.4",
@@ -58,5 +58,5 @@ Test / run / mainClass := Some("TestApp")
 // SkillsJars — Agent Skills unpacked onto the filesystem (see AGENTS.md).
 // Declared in the plugin's `Skills` config so they stay off the compile/runtime classpath.
 skillsJarsOutputDir := Some(file(".kiro/skills"))
-libraryDependencies += "com.jamesward" % "skills" % "0.0.30" % Skills
+libraryDependencies += "com.jamesward" % "skills" % "0.0.32" % Skills
 
