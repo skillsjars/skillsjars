@@ -44,6 +44,8 @@ object SkillsMcp:
 
   private val parallelism = 16
   private val incompleteTtl = 5.minutes
+  // the skills held in memory, all of them; the dyno's heap is 300 MB
+  val maxLoadedBytes: Long = 96L * 1024 * 1024
 
   val layer: URLayer[JarFetcher, SkillsMcp] =
     ZLayer.fromZIO:
@@ -68,10 +70,17 @@ object SkillsMcp:
       defer:
         val dir = tempDir.run
         val fetched = ZIO.foreachPar(Chunk.fromIterable(gavs).sortBy(_.toString))(fetchOne(dir, _)).withParallelism(parallelism).run
-        val jars = ZIO.filter(fetched.flatten): (gav, jar) =>
-          SkillsJarLayout.withinLimits(jar)
-            .tap(ok => ZIO.logWarning(s"MCP skills: $gav is larger than a deploy allows; skipped").unless(ok))
+        val sized = ZIO.foreach(fetched.flatten)((gav, jar) => SkillsJarLayout.declaredSizes(jar).map(sizes => (gav, jar, sizes))).run
+        val within = ZIO.filter(sized): (gav, _, sizes) =>
+          val ok = SkillsJarLayout.withinLimits(sizes)
+          ZIO.logWarning(s"MCP skills: $gav is larger than a deploy allows; skipped").unless(ok).as(ok)
         .run
+        // every loaded skill's files are in memory, so all of them together are bounded too
+        val jars = within.scanLeft((0L, Option.empty[(GroupArtifactVersion, Path)])):
+          case ((total, _), (gav, jar, sizes)) => (total + sizes.sum, Some(gav -> jar))
+        .drop(1).collect { case (total, Some(entry)) if total <= maxLoadedBytes => entry }
+        ZIO.logWarning(s"MCP skills: ${within.size - jars.size} SkillsJar(s) over the ${maxLoadedBytes / 1024 / 1024} MB of skills held in memory; skipped")
+          .when(jars.size < within.size).run
         logConflicts(jars).run
         val skills = McpSkillsJars.load(jars.map(_._2)).run
         ZIO.logInfo(s"MCP skills: serving ${skills.entries.size} skill(s) from ${jars.size} of ${gavs.size} SkillsJar(s)").run

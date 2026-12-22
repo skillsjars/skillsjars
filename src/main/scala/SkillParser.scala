@@ -35,6 +35,12 @@ object SkillParser:
       case (acc, _) => acc
     ._2
 
+  // Compact block sequences (`- - - x`) nest one level per two characters, within the size limit and
+  // without brackets, so an overflow is also caught here, where the parser runs, before ZIO sees it.
+  private def parseYaml(yaml: String): Either[SkillError, Node] =
+    try yaml.asNode.left.map(e => fail(s"Invalid YAML: ${e.msg}"))
+    catch case _: StackOverflowError => Left(fail(s"YAML frontmatter is nested too deeply"))
+
   private def checkLimits(yaml: String): IO[SkillError, Unit] =
     if yaml.length > maxFrontmatterChars then ZIO.fail(fail(s"YAML frontmatter is longer than $maxFrontmatterChars characters"))
     else if flowDepth(yaml) > maxFlowDepth then ZIO.fail(fail(s"YAML frontmatter is nested more than $maxFlowDepth levels"))
@@ -51,8 +57,7 @@ object SkillParser:
       val yamlStr = ZIO.fromOption(extractFrontmatter(content))
         .orElseFail(fail("No YAML frontmatter found")).run
       checkLimits(yamlStr).run
-      val node = ZIO.fromEither(yamlStr.asNode)
-        .mapError(e => fail(s"Invalid YAML: ${e.msg}")).run
+      val node = ZIO.fromEither(parseYaml(yamlStr)).run
       val mappings = node match
         case MappingNode(m, _) => ZIO.succeed(m).run
         case _                 => ZIO.fail(fail("YAML frontmatter must be a mapping")).run

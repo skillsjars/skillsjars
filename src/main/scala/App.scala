@@ -23,8 +23,19 @@ object App extends ZIOAppDefault:
           case Some(_: SkillsJarService.NotFound) => ZIO.logWarning(s"latest not found $groupId:$artifactId")
           case _ => ZIO.logErrorCause(s"latest failed $groupId:$artifactId", cause)
 
+  /**
+   * Whether a browser sent the request from another site's page: such a page could make every
+   * visitor start deploys. Clients other than browsers (curl, CI) send neither header and pass.
+   */
+  def crossSite(request: Request): Boolean =
+    val fetchSite = request.headers.get("Sec-Fetch-Site").map(_.toLowerCase)
+    val originHost = request.headers.get(Header.Origin.name).flatMap(o => scala.util.Try(java.net.URI(o).getAuthority).toOption).map(Option(_))
+    val host = request.headers.get(Header.Host.name)
+    fetchSite.contains("cross-site") || originHost.exists(origin => origin.isEmpty || origin != host)
+
   private def deployHandler[A : Tag](request: Request): ZIO[DeployJobs & Deployer[A] & A & Client & MavenCentralRepo & HerokuInference, Nothing, Response] =
     defer:
+      ZIO.fail("Deploys can't be started from another site").when(crossSite(request)).run
       val deployJobs = ZIO.service[DeployJobs].run
       val formResult = request.body.asURLEncodedForm.mapError(e => s"Invalid form: ${e.getMessage}").run
       val org = ZIO.fromOption(formResult.get("org").flatMap(_.stringValue).map(Org(_)))
@@ -97,7 +108,8 @@ object App extends ZIOAppDefault:
     Client.default.map(env => ZEnvironment(env.get[Client] @@ ZClientAspect.requestLogging()))
 
   def run =
-    Server.serve(appRoutes[MavenCentral.Deploy.Sonatype] ++ (SkillsMcp.routes @@ securityHeaders)).provide(
+    Server.serve(SkillsJarsGuard(appRoutes[MavenCentral.Deploy.Sonatype] ++ (SkillsMcp.routes @@ securityHeaders))).provide(
+      SkillsJarsGuard.layer,
       serverLayer,
       loggingClient,
       MavenCentral.Deploy.Sonatype.Live,

@@ -16,9 +16,10 @@ case class SkillFile(segments: List[String], path: Path, size: Long):
  */
 object SkillFiles:
 
+  // within what the MCP server serves (zio-http-mcp's static-entry limits), so every published skill is served
   val maxFiles = 500
   val maxFileBytes: Long = 10L * 1024 * 1024
-  val maxSkillBytes: Long = 25L * 1024 * 1024
+  val maxSkillBytes: Long = com.jamesward.ziohttp.mcp.McpSkillEntry.MaximumTotalBytes
 
   private def unsafeSegment(segment: String): Boolean =
     segment.isEmpty || segment == "." || segment == ".." || segment.exists(c => c == '\\' || c == ':' || c.isControl)

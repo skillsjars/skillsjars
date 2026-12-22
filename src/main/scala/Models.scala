@@ -99,6 +99,7 @@ object Models:
     @caseName("INTENT_CLASSIFICATION") case IntentClassification
     @caseName("SUBTLE_INJECTION") case SubtleInjection
     @caseName("CROSS_SKILL_POISONING") case CrossSkillPoisoning
+    @caseName("MALICIOUS_CODE") case MaliciousCode
 
   case class SecurityFinding(category: ScanCategory, severity: Severity, description: String) derives Schema
 
@@ -109,6 +110,7 @@ object Models:
     case NotFound
     case NoSkillsDirectory
     case OverlappingSkills(path1: List[String], path2: List[String])
+    case SameArtifact(path1: List[String], path2: List[String])
     case InvalidName
     case InvalidVersion
     case TooLarge(reason: String)
@@ -164,7 +166,7 @@ object Models:
   given CanEqual[SkillResult, SkillResult] = CanEqual.derived
   given CanEqual[SkillError, SkillError] = CanEqual.derived
 
-  private def sanitize(s: String): String =
+  def sanitize(s: String): String =
     s.toLowerCase.replaceAll("[^a-z0-9_-]", "").replaceAll("^[-_]+|[-_]+$", "")
 
   val groupId: MavenCentral.GroupId = MavenCentral.GroupId("com.skillsjars")

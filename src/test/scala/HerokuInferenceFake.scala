@@ -2,9 +2,9 @@ import zio.*
 import zio.http.*
 
 class HerokuInferenceFake(responseFn: String => String = _ => """[]""") extends HerokuInference:
-    def req(prompt: String): ZIO[Client & Scope, Throwable, HerokuInference.MessageResponse] =
+    def req(system: String, user: String): ZIO[Client & Scope, Throwable, HerokuInference.MessageResponse] =
       ZIO.attempt:
-        val messageBody = responseFn(prompt)
+        val messageBody = responseFn(user)
 
         HerokuInference.MessageResponse(
           "mock",

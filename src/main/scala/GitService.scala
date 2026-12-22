@@ -132,7 +132,11 @@ object GitService:
       case List(a, b) if a.startsWith(b) || b.startsWith(a) => (a, b)
     match
       case Some((a, b)) => ZIO.fail(DeployError(org, repo, RepoErrorKind.OverlappingSkills(a, b)))
-      case None => ZIO.unit
+      case None =>
+        // `Foo/` and `foo/` (or `a.b/` and `ab/`) would be the same artifact, and fail the whole publish
+        paths.groupBy(_.map(Models.sanitize)).values.find(_.size > 1) match
+          case Some(a :: b :: _) => ZIO.fail(DeployError(org, repo, RepoErrorKind.SameArtifact(a, b)))
+          case _ => ZIO.unit
 
   /** The directories with a SKILL.md under `repoDir`, or None past maxSkills or maxDirectories. */
   private def findSkills(repoDir: File, org: Org, repo: Repo): Option[List[(SkillLocation, File)]] =

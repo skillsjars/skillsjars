@@ -6,7 +6,8 @@ import zio.schema.*
 import zio.schema.annotation.*
 
 trait HerokuInference:
-  def req(prompt: String): ZIO[Client & Scope, Throwable, HerokuInference.MessageResponse]
+  /** One chat completion: `system` is the instructions, `user` the content they apply to. */
+  def req(system: String, user: String): ZIO[Client & Scope, Throwable, HerokuInference.MessageResponse]
 
 object HerokuInference:
   private val timeout = 2.minutes
@@ -39,17 +40,17 @@ object HerokuInference:
   case class Live(inferenceUrl: String, inferenceKey: String, inferenceModelId: String) extends HerokuInference:
     private val url = URL.decode(inferenceUrl).getOrElse(throw new RuntimeException("invalid inference url"))
 
-    def req(prompt: String): ZIO[Client & Scope, Throwable, MessageResponse] =
+    def req(system: String, user: String): ZIO[Client & Scope, Throwable, MessageResponse] =
       defer:
           val client = ZIO.serviceWith[Client](_.addHeader(Authorization.Bearer(token = inferenceKey)).url(url)).run
-          val inferenceRequest = InferenceRequest(inferenceModelId, List(Message(content = prompt)))
+          val inferenceRequest = InferenceRequest(inferenceModelId, List(Message("system", system), Message("user", user)))
           val resp = client.post("/v1/chat/completions")(Body.json(inferenceRequest))
             .timeoutFail(RuntimeException(s"Inference request timed out after $timeout"))(timeout).run
           if !resp.status.isSuccess then
             // the prompt is a file an anonymous deployer wrote, so it isn't logged, and an error an
             // attacker can cause (a file over the model's context) is a warning
             val errorBody = resp.body.asString.map(_.take(1000)).run
-            ZIO.logWarning(s"Inference request failed: status ${resp.status}, prompt ${prompt.length} chars: $errorBody").run
+            ZIO.logWarning(s"Inference request failed: status ${resp.status}, prompt ${user.length} chars: $errorBody").run
             ZIO.fail(RuntimeException(s"Inference request failed with status ${resp.status}: $errorBody")).run
           else
             resp.body.asJson[MessageResponse].run

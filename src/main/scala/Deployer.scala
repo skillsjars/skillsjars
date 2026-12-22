@@ -146,7 +146,9 @@ class LiveDeployer(
 
   override def upload(filename: String, bytes: Chunk[Byte]): ZIO[Sonatype, DeployJobError, Unit] =
     MavenCentral.Deploy.uploadVerifyAndPublish(filename, bytes.toArray)
-      .mapError(e => DeployJobError.PublishFailed(e.getMessage))
+      // Sonatype's response body is logged, not shown on the deploy's public page
+      .tapError(e => ZIO.logWarning(s"publishing $filename failed: ${e.getMessage}"))
+      .orElseFail(DeployJobError.PublishFailed("Maven Central didn't accept the upload. Please try again later."))
 
   override def ascSign(toSign: Chunk[Byte]): IO[DeployJobError, Option[Chunk[Byte]]] =
     signer.ascSign(toSign)

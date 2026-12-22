@@ -28,16 +28,20 @@ object SkillsJarLayout:
       ZIO.fromAutoCloseable(ZIO.attemptBlockingIO(ZipFile(jar.toFile))).flatMap: zip =>
         ZIO.attemptBlockingIO(Chunk.fromIterable(zip.entries.nn.asScala.map(_.getName.nn).toSeq))
 
+  /** A jar's file entries' sizes, as its central directory declares them (-1 where unknown). */
+  def declaredSizes(jar: Path): Task[Chunk[Long]] =
+    ZIO.scoped:
+      ZIO.fromAutoCloseable(ZIO.attemptBlockingIO(ZipFile(jar.toFile))).flatMap: zip =>
+        ZIO.attemptBlockingIO(Chunk.fromIterable(zip.entries.nn.asScala.filterNot(_.isDirectory).map(_.getSize).toSeq))
+
   /**
    * Whether a jar's entries, as its central directory declares them, are within what a deploy
    * allows (SkillFiles' limits), so loading its files into memory is bounded. Jars on Maven Central
-   * can't be changed or deleted, so one that isn't is never loaded.
+   * can't be changed or deleted, so one that isn't is never loaded. (zio-http-mcp also stops reading
+   * a skill past its own limit, whatever the jar declares.)
    */
-  def withinLimits(jar: Path): Task[Boolean] =
-    ZIO.scoped:
-      ZIO.fromAutoCloseable(ZIO.attemptBlockingIO(ZipFile(jar.toFile))).flatMap: zip =>
-        ZIO.attemptBlockingIO:
-          val entries = zip.entries.nn.asScala.filterNot(_.isDirectory).toList
-          val sizes = entries.map(_.getSize)
-          entries.size <= SkillFiles.maxFiles + 3 && sizes.forall(size => size >= 0 && size <= SkillFiles.maxFileBytes) &&
-            sizes.sum <= SkillFiles.maxSkillBytes + 1024 * 1024
+  def withinLimits(sizes: Chunk[Long]): Boolean =
+    sizes.size <= SkillFiles.maxFiles + 3 && sizes.forall(size => size >= 0 && size <= SkillFiles.maxFileBytes) &&
+      sizes.sum <= SkillFiles.maxSkillBytes + 1024 * 1024
+
+  def withinLimits(jar: Path): Task[Boolean] = declaredSizes(jar).map(withinLimits)

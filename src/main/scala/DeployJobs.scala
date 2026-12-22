@@ -8,10 +8,23 @@ import zio.http.Client
 
 
 class DeployJobs(
-  jobs: ConcurrentMap[(Org, Repo, MavenCentral.Version), DeployJobStatus],
+  jobs: ConcurrentMap[DeployJobs.Key, DeployJobStatus],
+  // when each job finished; DeployJobs.sweep drops finished jobs after DeployJobs.keepFinished
+  finishedAt: ConcurrentMap[DeployJobs.Key, java.time.Instant],
   // deploys (clone, scan and publish) running at once; anyone can start one, so more are refused
   permits: Semaphore,
 ):
+
+  /** Record a job's final status. */
+  def finish(key: DeployJobs.Key, status: DeployJobStatus): UIO[Unit] =
+    jobs.put(key, status) *> Clock.instant.flatMap(finishedAt.put(key, _)).unit
+
+  /** Drop the jobs that finished more than `keep` ago, so memory doesn't grow with every deploy. */
+  def sweep(keep: Duration): UIO[Unit] =
+    Clock.instant.flatMap: now =>
+      finishedAt.toChunk.flatMap: finished =>
+        ZIO.foreachDiscard(finished.filter((_, at) => at.plus(keep).isBefore(now))): (key, _) =>
+          jobs.remove(key) *> finishedAt.remove(key)
 
   def start[A: Tag](org: Org, repo: Repo, maybeVersion: Option[MavenCentral.Version] = None): ZIO[Deployer[A] & A & Client & MavenCentralRepo & HerokuInference, DeployError, MavenCentral.Version] =
     defer:
@@ -52,7 +65,7 @@ class DeployJobs(
         else Some((location.skillName, SkillError.SecurityBlocked(findings)))
     )
 
-  private def runDeploy[A: Tag](key: (Org, Repo, MavenCentral.Version), org: Org, repo: Repo, version: MavenCentral.Version, repoInfo: GitService.RepoInfo): ZIO[Deployer[A] & A & Scope & Client & MavenCentralRepo & HerokuInference, Nothing, Unit] =
+  private def runDeploy[A: Tag](key: DeployJobs.Key, org: Org, repo: Repo, version: MavenCentral.Version, repoInfo: GitService.RepoInfo): ZIO[Deployer[A] & A & Scope & Client & MavenCentralRepo & HerokuInference, Nothing, Unit] =
     defer:
       val deployer = ZIO.service[Deployer[A]].run
 
@@ -79,22 +92,22 @@ class DeployJobs(
 
       if passedSkills.isEmpty then
         // Phase 3: Early exit if nothing valid
-        jobs.put(key, DeployJobStatus.Failed(DeployJobError.NoPublishableSkills(allSkipped))).unit.run
+        finish(key, DeployJobStatus.Failed(DeployJobError.NoPublishableSkills(allSkipped))).run
       else
         // Phase 4: Build and deploy
         val done: ZIO[Deployer[A] & A & Scope & Client, DeployJobError, Unit] =
           defer:
             val deployResults = deployer.deployValidated(org, repo, version, passedSkills).run
             val allResults = allSkipped.map((name, error) => name -> SkillResult.Skipped(error)) ++ deployResults
-            jobs.put(key, DeployJobStatus.Done(allResults)).unit.run
+            finish(key, DeployJobStatus.Done(allResults)).run
         done.run
     .timeoutFail(DeployJobError.PublishFailed(s"The deploy took longer than ${DeployJobs.deployTimeout}"))(DeployJobs.deployTimeout)
     .catchAll: (error: DeployJobError) =>
-      jobs.put(key, DeployJobStatus.Failed(error)).unit
+      finish(key, DeployJobStatus.Failed(error))
     // a defect still ends the job, so its version can be deployed again
     .catchAllDefect: defect =>
       ZIO.logErrorCause(s"deploy of $org/$repo $version died", Cause.die(defect)) *>
-        jobs.put(key, DeployJobStatus.Failed(DeployJobError.PublishFailed("The deploy failed unexpectedly"))).unit
+        finish(key, DeployJobStatus.Failed(DeployJobError.PublishFailed("The deploy failed unexpectedly")))
 
 
 object DeployJobs:
@@ -102,7 +115,15 @@ object DeployJobs:
   val concurrentDeploys = 2
   val deployTimeout: Duration = 15.minutes
 
+  type Key = (Org, Repo, MavenCentral.Version)
+
+  // how long a finished deploy's page stays available
+  val keepFinished: Duration = 1.day
+
+  def make(permits: Long = concurrentDeploys): UIO[DeployJobs] =
+    defer:
+      DeployJobs(ConcurrentMap.empty[Key, DeployJobStatus].run, ConcurrentMap.empty[Key, java.time.Instant].run, Semaphore.make(permits).run)
+
   val live: ZLayer[Any, Nothing, DeployJobs] =
-    ZLayer.fromZIO:
-      ConcurrentMap.empty[(Org, Repo, MavenCentral.Version), DeployJobStatus]
-        .zipWith(Semaphore.make(concurrentDeploys))(DeployJobs(_, _))
+    ZLayer.scoped:
+      make().tap(jobs => jobs.sweep(keepFinished).repeat(Schedule.spaced(10.minutes)).forkScoped)

@@ -4,3 +4,5 @@
 /.idea/
 /.bsp/
 /.kiro/skills/
+
+.local-deps

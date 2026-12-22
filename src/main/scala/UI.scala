@@ -928,6 +928,8 @@ object UI:
         val p1 = if path1.isEmpty then "/" else path1.mkString("/")
         val p2 = if path2.isEmpty then "/" else path2.mkString("/")
         s"Overlapping skills in ${error.org}/${error.repo}: '$p1' and '$p2'. A skill directory cannot be an ancestor of another."
+      case RepoErrorKind.SameArtifact(path1, path2) =>
+        s"Skills '${path1.mkString("/")}' and '${path2.mkString("/")}' in ${error.org}/${error.repo} would have the same artifact ID. Rename one."
       case RepoErrorKind.InvalidName => "That isn't a GitHub owner and repository name"
       case RepoErrorKind.InvalidVersion => s"That version isn't a commit of ${error.org}/${error.repo}"
       case RepoErrorKind.TooLarge(reason) => s"${error.org}/${error.repo} is too large to deploy: $reason"
