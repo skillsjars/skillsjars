@@ -45,7 +45,7 @@ lazy val root = (project in file("."))
       // directly because zio-mavencentral dropped its zip dep.
       "dev.zio" %% "zio-streams-compress-zip" % "3.0.2",
 
-      "org.eclipse.jgit" % "org.eclipse.jgit" % "7.8.1.202611041320-r",
+      "org.eclipse.jgit" % "org.eclipse.jgit" % "8.0.0.202612020050-r",
 
       "org.scala-lang.modules" %% "scala-xml" % "2.5.0",
       "org.virtuslab" %% "scala-yaml" % "0.3.3",
@@ -74,5 +74,5 @@ lazy val root = (project in file("."))
     // SkillsJars — Agent Skills unpacked onto the filesystem (see AGENTS.md).
     // Declared in the plugin's `Skills` config so they stay off the compile/runtime classpath.
     skillsJarsOutputDir := Some(file(".kiro/skills")),
-    libraryDependencies += "com.jamesward" % "skills" % "0.0.33" % Skills,
+    libraryDependencies += "com.jamesward" % "skills" % "0.0.34" % Skills,
   )

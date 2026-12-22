@@ -169,15 +169,20 @@ object GitService:
 
   private val gitHubTimeout = java.time.Duration.ofSeconds(10)
 
+  // a token with no scopes (public data only): 5,000 requests an hour instead of 60
+  private val gitHubToken: Option[String] = Option(java.lang.System.getenv("GITHUB_TOKEN")).filter(_.nonEmpty)
+
   def fetchGitHubLicense(org: Org, repo: Repo): List[License] =
     try
       val client = HttpClient.newBuilder().connectTimeout(gitHubTimeout).build()
-      val request = HttpRequest.newBuilder()
+      val builder = HttpRequest.newBuilder()
         .uri(URI.create(s"https://api.github.com/repos/$org/$repo/license"))
         .header("Accept", "application/vnd.github.v3+json")
         .timeout(gitHubTimeout)
         .GET()
-        .build()
+      // without a token GitHub allows 60 requests an hour per IP, after which licences come from files only
+      gitHubToken.foreach(token => builder.header("Authorization", s"Bearer $token"))
+      val request = builder.build()
       val response = client.send(request, HttpResponse.BodyHandlers.ofString())
       if response.statusCode() == 200 then
         response.body().asNode.toOption.toList.flatMap:
