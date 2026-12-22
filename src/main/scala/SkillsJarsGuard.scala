@@ -41,10 +41,16 @@ object SkillsJarsGuard:
 
   val layer: ZLayer[Any, Config.Error, Guard] = ZLayer.scoped(make())
 
+  // A request no route matches gets the 404 of a route of its own, so the guard judges it too: a
+  // running server joins the routes to its own empty `Routes` (zio-http 3.12's `NettyDriver.addApp`,
+  // `oldApp ++ newApp`), which keeps that one's unmatched-path handler and drops the middleware's, so
+  // without this a probe of a path no route serves (`/.env`) was never judged or flagged.
+  private val unmatched: Routes[Any, Nothing] = Routes(RoutePattern.any -> Handler.notFound)
+
   /**
-   * `routes` behind the guard, with the request logger (and what identifies a client) inside it and
+   * `routes` (and every unmatched path) behind the guard, with the request logger (and what identifies a client) inside it and
    * the request id outside it, so the request-served line carries `request_id` and the guard's
    * annotations.
    */
   def apply[Env, Err](routes: Routes[Env, Err]): Routes[Env & Guard, Err] =
-    routes @@ Middleware.requestLogging(loggedRequestHeaders = ClientId.identifyingHeaders) @@ AppLogging.requestId @@ Guard.fromEnvironment
+    (routes ++ unmatched) @@ Middleware.requestLogging(loggedRequestHeaders = ClientId.identifyingHeaders) @@ AppLogging.requestId @@ Guard.fromEnvironment

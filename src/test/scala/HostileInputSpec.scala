@@ -58,13 +58,16 @@ object HostileInputSpec extends ZIOSpecDefault:
     path
 
   // stand-ins for the routes, so the guard's own decisions are what's tested
-  private def guardedStub(guard: Guard) = Routes(
+  private def guardedStub(guard: Guard) = SkillsJarsGuard(Routes(
     Method.POST / "deploy" -> Handler.ok,
     Method.GET / "docs" -> Handler.text("page"),
-  ).sandbox @@ guard.middleware
+  ).sandbox).provideEnvironment(ZEnvironment(guard))
 
   // the guard identifies a client by X-Forwarded-For (Heroku's router appends it)
   private def from(ip: String, request: Request): Request = request.addHeader("X-Forwarded-For", ip)
+
+  private def getFrom(client: Client, path: String): Task[String] =
+    ZIO.scoped(client.addHeader("X-Forwarded-For", "10.0.0.9").request(Request.get(path)).flatMap(_.body.asString))
 
   private def failure[R, E, A](effect: ZIO[R, E, A]): URIO[R, Option[E]] = effect.flip.option
 
@@ -290,6 +293,16 @@ object HostileInputSpec extends ZIOSpecDefault:
             page.status.code == 200,
             other.status.code == 200,
           )
+      ,
+      test("on a running server, a probe of a path no route serves is judged and flags the client"):
+        defer:
+          val guard = SkillsJarsGuard.make().run
+          val port = Server.install(guardedStub(guard)).run
+          val client = ZIO.serviceWith[Client](_.url(URL.decode(s"http://localhost:$port").toOption.get)).run
+          getFrom(client, "/.env").run
+          val after = getFrom(client, "/docs").run
+          assertTrue(after != "page")
+      .provide(Server.defaultWith(_.onAnyOpenPort), Client.default, Scope.default)
       ,
       test("a probe path is a 404 and flags the client, but MCP's OAuth discovery doesn't"):
         defer:
