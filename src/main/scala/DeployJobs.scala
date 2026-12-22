@@ -6,16 +6,19 @@ import zio.concurrent.ConcurrentMap
 import zio.direct.*
 import zio.http.Client
 
-import java.io.File
 
 class DeployJobs(
   jobs: ConcurrentMap[(Org, Repo, MavenCentral.Version), DeployJobStatus],
+  // deploys (clone, scan and publish) running at once; anyone can start one, so more are refused
+  permits: Semaphore,
 ):
 
   def start[A: Tag](org: Org, repo: Repo, maybeVersion: Option[MavenCentral.Version] = None): ZIO[Deployer[A] & A & Client & MavenCentralRepo & HerokuInference, DeployError, MavenCentral.Version] =
     defer:
       val versionPromise = Promise.make[DeployError, MavenCentral.Version].run
-      cloneAndDeploy[A](org, repo, maybeVersion, versionPromise).disconnect.forkDaemon.run
+      permits.tryWithPermit(cloneAndDeploy[A](org, repo, maybeVersion, versionPromise))
+        .someOrElseZIO(versionPromise.fail(DeployError(org, repo, RepoErrorKind.Busy)).unit)
+        .disconnect.forkDaemon.run
       versionPromise.await.run
 
   def get(org: Org, repo: Repo, version: MavenCentral.Version): UIO[Option[DeployJobStatus]] =
@@ -41,8 +44,8 @@ class DeployJobs(
   private def passed(findings: Map[String, List[SecurityFinding]]): Boolean =
     !findings.values.flatten.exists(f => f.severity == Severity.Critical || f.severity == Severity.High)
 
-  private def scanSkill(location: SkillLocation, skillDir: File): ZIO[HerokuInference & Client & Scope, Nothing, Option[(SkillName, SkillError)]] =
-    SecurityScanner.scan(skillDir).fold(
+  private def scanSkill(location: SkillLocation, files: List[SkillFile]): ZIO[HerokuInference & Client & Scope, Nothing, Option[(SkillName, SkillError)]] =
+    SecurityScanner.scan(files).fold(
       error => Some((location.skillName, error)),
       findings =>
         if passed(findings) then None
@@ -67,7 +70,7 @@ class DeployJobs(
 
       // Phase 2: Security scan only validated skills
       val scanResults = ZIO.foreach(validated): skill =>
-        scanSkill(skill.location, skill.skillDir)
+        scanSkill(skill.location, skill.files)
       .run
 
       val securityBlocked = scanResults.flatten.toMap
@@ -85,12 +88,21 @@ class DeployJobs(
             val allResults = allSkipped.map((name, error) => name -> SkillResult.Skipped(error)) ++ deployResults
             jobs.put(key, DeployJobStatus.Done(allResults)).unit.run
         done.run
+    .timeoutFail(DeployJobError.PublishFailed(s"The deploy took longer than ${DeployJobs.deployTimeout}"))(DeployJobs.deployTimeout)
     .catchAll: (error: DeployJobError) =>
       jobs.put(key, DeployJobStatus.Failed(error)).unit
+    // a defect still ends the job, so its version can be deployed again
+    .catchAllDefect: defect =>
+      ZIO.logErrorCause(s"deploy of $org/$repo $version died", Cause.die(defect)) *>
+        jobs.put(key, DeployJobStatus.Failed(DeployJobError.PublishFailed("The deploy failed unexpectedly"))).unit
 
 
 object DeployJobs:
 
+  val concurrentDeploys = 2
+  val deployTimeout: Duration = 15.minutes
+
   val live: ZLayer[Any, Nothing, DeployJobs] =
     ZLayer.fromZIO:
-      ConcurrentMap.empty[(Org, Repo, MavenCentral.Version), DeployJobStatus].map(DeployJobs(_))
+      ConcurrentMap.empty[(Org, Repo, MavenCentral.Version), DeployJobStatus]
+        .zipWith(Semaphore.make(concurrentDeploys))(DeployJobs(_, _))

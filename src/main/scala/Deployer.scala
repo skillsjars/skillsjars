@@ -25,14 +25,12 @@ trait Deployer[Env]:
   def validateSkill(org: Org, repo: Repo, version: MavenCentral.Version, location: SkillLocation,
                     skillDir: File, repoLicenses: List[License]): ZIO[MavenCentralRepo, SkillError, ValidatedSkill] =
     defer:
-      val skillFile = java.io.File(skillDir, "SKILL.md")
-      val content = ZStream
-        .fromPath(skillFile.toPath)
-        .runCollect
-        .mapBoth(
-          e => SkillError.InvalidSkillMd(s"Failed to read SKILL.md: ${e.getMessage}"),
-          chunk => String(chunk.toArray, StandardCharsets.UTF_8),
-        )
+      // the files that are scanned and published; SKILL.md is one of them (SkillFiles bounds its size)
+      val files = SkillFiles.list(skillDir).run
+      val skillFile = ZIO.fromOption(files.find(_.segments == List("SKILL.md")))
+        .orElseFail(SkillError.InvalidSkillMd("SKILL.md must be a regular file")).run
+      val content = ZIO.attemptBlocking(String(java.nio.file.Files.readAllBytes(skillFile.path), StandardCharsets.UTF_8))
+        .mapError(e => SkillError.InvalidSkillMd(s"Failed to read SKILL.md: ${e.getMessage}"))
         .run
 
       val meta = SkillParser.parse(content).run
@@ -61,7 +59,7 @@ trait Deployer[Env]:
       val licenses = ZIO.fromOption(NonEmptyChunk.fromIterableOption(resolvedList))
         .orElseFail(SkillError.NoLicense).run
 
-      ValidatedSkill(location, skillDir, meta, gav, licenses)
+      ValidatedSkill(location, skillDir, files, meta, gav, licenses)
 
   def deployValidated(org: Org, repo: Repo, version: MavenCentral.Version,
                       skills: List[ValidatedSkill]): ZIO[Env & Scope & Client, DeployJobError, Map[SkillName, SkillResult]] =
@@ -82,7 +80,7 @@ trait Deployer[Env]:
         val pom = PomGenerator.generate(validated.gav.groupId, validated.gav.artifactId, version,
           validated.meta.name, validated.meta.description, validated.licenses,
           validated.location.org, validated.location.repo, validated.meta.allowedTools)
-        val jar = JarCreator.create(validated.skillDir, validated.location.org, validated.location.repo,
+        val jar = JarCreator.create(validated.files, validated.location.org, validated.location.repo,
           validated.location.path, pom, validated.gav.groupId, validated.gav.artifactId, version)
           .mapError(e => SkillError.InvalidSkillMd(s"JAR creation failed: ${e.getMessage}")).run
         (validated.gav, pom, jar)

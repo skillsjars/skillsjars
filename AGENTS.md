@@ -26,3 +26,16 @@ add the dependency to `build.sbt` with `% Skills`, then re-run extraction.
 - UI styling and scripts: `UI.scala`'s classes are `tw"…"` (sbt-tailwind4s), checked against `src/main/tailwind/skillsjars.css` when they compile (a class Tailwind doesn't have is a compile error; literals only, so choose between `tw"…"` values for dynamic parts). The stylesheet is compiled into the resource `skillsjars/skillsjars.css`; `client`'s release link (`fullLinkJS`, minified) is the resource `skillsjars/skillsjars.js`; both are served as `/static/…`. The pages have no inline script or handlers: `client` adds listeners to what `UI` marks (`data-tab-group`, `data-copy`, `select[data-artifact-id]`, `form[action="/deploy"]`). `client`'s `Snippet.text` mirrors `UI.snippetText`: change them together. sbt 2 caches `fullLinkJS` without its linker configuration: after changing that, `client/clean`.
 - Maintenance routine: `.factory/MAINTENANCE.md` (weekly), following the `zen-of-maintenance` Skill.
 - Exception: `org.eclipse.jgit` stays on 7.x: 8.x needs Java 21 and CI runs Java 17.
+
+## Hostile input
+
+Anyone can `POST /deploy` any public GitHub repo, and its author controls every byte the deploy reads; published jars are permanent on Maven Central and signed with the server's key. Keep these (regression tests in `HostileInputSpec`; adversarial review 2026-12):
+
+- `GitService.checkout` checks links out as plain files (`core.symlinks=false`) and `SkillFiles.list` refuses links, non-regular files and names unsafe as jar entries (`..`, `\`, control characters): nothing may read outside the clone. Delete trees with `GitService.deleteTree` (doesn't follow links), never `File.isDirectory`/`listFiles` recursion.
+- `SkillFiles.list` is the one list of a skill's files: `SecurityScanner` scans it and `JarCreator` packages it, so what is published was scanned. A text file over `SecurityScanner.maxScanBytes`, or a SKILL.md that isn't text, fails the skill rather than going unscanned; binary files are published unscanned.
+- Org and repo follow GitHub's name rules and `version` must be `yyyy_MM_dd-<7 hex>` matching the checked-out commit, all checked before cloning.
+- Limits: clone `GitService.cloneTimeout` (also a jgit cancel), skills and directories per repo, files and bytes per skill (`SkillFiles`), frontmatter size and flow nesting (`SkillParser`: a StackOverflowError is fatal, ZIO exits the JVM), scan parallelism, inference timeout, `DeployJobs.concurrentDeploys` (more are refused) and `deployTimeout`. Blocking filesystem and network work runs in `attemptBlocking`.
+- `SkillsMcp` loads only jars within the deploy limits (`SkillsJarLayout.withinLimits`), since zio-http-mcp reads every skill file into memory.
+- Don't log attacker content at ERROR (heroku-ops acts on it): inference failures log status and sizes at WARN.
+- Pages send a CSP allowing only same-origin resources (no inline script or style), `nosniff`, `X-Frame-Options: DENY` and `Vary: Accept`. Markdown for agents puts client and author text on one line.
+- Still open: the scan is one model call per file with the content in the prompt, so a file can try to talk the model down (only Critical and High block); binary files aren't scanned; `POST /deploy` has no per-client rate limit or CSRF check; finished deploy jobs stay in memory; Sonatype's error text is shown on a failed deploy.

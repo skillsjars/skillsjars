@@ -39,7 +39,8 @@ object SkillsMcpSpec extends ZIOSpecDefault:
       defer:
         val skillDir = ZIO.attemptBlockingIO(Files.createTempDirectory("skill").nn).run
         ZIO.attemptBlockingIO(Files.writeString(skillDir.resolve("SKILL.md"), s"---\nname: $skill\ndescription: version ${gav.version}\n---\n\nDo the thing.\n")).run
-        val jar = JarCreator.create(skillDir.toFile, org, repo, List(skill), Chunk.empty, gav.groupId, gav.artifactId, gav.version).run
+        val files = SkillFiles.list(skillDir.toFile).mapError(e => RuntimeException(e.toString)).run
+        val jar = JarCreator.create(files, org, repo, List(skill), Chunk.empty, gav.groupId, gav.artifactId, gav.version).run
         ZIO.attemptBlockingIO(Files.write(target, jar.toArray)).unit.run
 
   private val fetchedLayer = ZLayer.fromZIO(Ref.make(Chunk.empty[GroupArtifactVersion]))

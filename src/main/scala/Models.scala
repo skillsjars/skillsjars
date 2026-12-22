@@ -9,9 +9,19 @@ object Models:
   object Org:
     def apply(s: String): Org = s
 
+    // GitHub's rules for user and organization names
+    private val validPattern = raw"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})".r
+
+    def isValid(s: String): Boolean = validPattern.matches(s)
+
   opaque type Repo = String
   object Repo:
     def apply(s: String): Repo = s
+
+    // GitHub's rules for repository names
+    private val validPattern = raw"[A-Za-z0-9._-]{1,100}".r
+
+    def isValid(s: String): Boolean = validPattern.matches(s) && s != "." && s != ".."
 
   opaque type SkillName = String
   object SkillName:
@@ -51,6 +61,7 @@ object Models:
   case class ValidatedSkill(
     location: SkillLocation,
     skillDir: java.io.File,
+    files: List[SkillFile],
     meta: SkillMeta,
     gav: MavenCentral.GroupArtifactVersion,
     licenses: NonEmptyChunk[License],
@@ -98,6 +109,10 @@ object Models:
     case NotFound
     case NoSkillsDirectory
     case OverlappingSkills(path1: List[String], path2: List[String])
+    case InvalidName
+    case InvalidVersion
+    case TooLarge(reason: String)
+    case Busy
 
   // these are errors that can happen after the DeployJob is created
   enum DeployJobError:
@@ -116,6 +131,8 @@ object Models:
     case ScanInferenceError(reason: String)
     case ScanParseError(reason: String)
     case SecurityBlocked(findings: Map[String, List[SecurityFinding]])
+    case UnsafeFile(path: String, reason: String)
+    case TooLarge(reason: String)
 
   enum DeployJobStatus:
     case Running
@@ -156,4 +173,7 @@ object Models:
     val components = List(org: String, repo: String) ++ path
     components.find(_.contains("__")) match
       case Some(c) => ZIO.fail(SkillError.InvalidComponent(c, "contains '__'"))
-      case None => ZIO.succeed(MavenCentral.ArtifactId(components.map(sanitize).mkString("__")))
+      case None =>
+        components.find(c => sanitize(c).isEmpty) match
+          case Some(c) => ZIO.fail(SkillError.InvalidComponent(c, "has no letters or digits"))
+          case None => ZIO.succeed(MavenCentral.ArtifactId(components.map(sanitize).mkString("__")))

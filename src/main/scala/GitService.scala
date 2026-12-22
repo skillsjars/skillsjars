@@ -2,7 +2,8 @@ import Models.*
 import com.jamesward.zio_mavencentral.MavenCentral
 import zio.*
 import zio.direct.*
-import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.api.{Git, ResetCommand}
+import org.eclipse.jgit.lib.{ConfigConstants, ProgressMonitor}
 import org.eclipse.jgit.revwalk.RevWalk
 import org.virtuslab.yaml.*
 import org.virtuslab.yaml.Node.*
@@ -10,10 +11,16 @@ import org.virtuslab.yaml.Node.*
 import java.io.File
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, LinkOption, Path}
 import java.time.format.DateTimeFormatter
 import java.time.{Instant, ZoneOffset}
+import scala.jdk.CollectionConverters.*
 
+/**
+ * Clones a public GitHub repo an anonymous client names and finds its skills. Everything in the repo
+ * is the attacker's: links are checked out as plain files (`core.symlinks=false`), so nothing here or
+ * later reads outside the clone, and the clone and the scan are bounded.
+ */
 object GitService:
 
   case class RepoInfo(
@@ -22,46 +29,87 @@ object GitService:
     licenses: List[License],
   )
 
-  private def commitFromVersion(version: MavenCentral.Version): String =
-    version.toString.split('-').last
+  val cloneTimeout: Duration = 2.minutes
+  val maxSkills = 300
+  // directories walked looking for skills, so a tree of millions of directories is not listed
+  private val maxDirectories = 20_000
+  private val maxLicenseBytes = 1024 * 1024
 
-  // any reason to keep the dir around longer?
+  // the version of a deploy, `yyyy_MM_dd-<7 hex digits of the commit>`, as extractVersion makes it
+  private val versionPattern = raw"\d{4}_\d{2}_\d{2}-([0-9a-f]{7})".r
+
+  private def commitFromVersion(version: MavenCentral.Version): Option[String] =
+    version.toString match
+      case versionPattern(commit) => Some(commit)
+      case _ => None
+
   def cloneAndScan(org: Org, repo: Repo, maybeVersion: Option[MavenCentral.Version] = None): ZIO[Scope, DeployError, RepoInfo] =
     defer:
-      val tmpDir = ZIO.acquireRelease(
-        ZIO.attemptBlocking(Files.createTempDirectory("skillsjars-")).orDie
-      )(dir => ZIO.attemptBlocking(deleteRecursive(dir.toFile)).ignoreLogged).run
-
-      val repoUrl = s"https://github.com/$org/$repo.git"
-
-      val git = ZIO.attemptBlocking:
-        val cmd = Git.cloneRepository()
-          .setURI(repoUrl)
-          .setDirectory(tmpDir.toFile)
-        if maybeVersion.isEmpty then cmd.setDepth(1)
-        cmd.call()
-      .orElseFail(DeployError(org, repo, RepoErrorKind.NotFound)).run
-
-      val commitRef = maybeVersion.map(commitFromVersion)
-      ZIO.foreach(commitRef): ref =>
-        ZIO.attemptBlocking(git.checkout().setName(ref).call())
-          .orElseFail(DeployError(org, repo, RepoErrorKind.NotFound))
+      ZIO.fail(DeployError(org, repo, RepoErrorKind.InvalidName)).unless(Org.isValid(org.toString) && Repo.isValid(repo.toString)).run
+      val maybeCommit = ZIO.foreach(maybeVersion): version =>
+        ZIO.fromOption(commitFromVersion(version)).orElseFail(DeployError(org, repo, RepoErrorKind.InvalidVersion))
       .run
 
-      val version = maybeVersion.getOrElse(extractVersion(git).run)
+      val tmpDir = ZIO.acquireRelease(
+        ZIO.attemptBlocking(Files.createTempDirectory("skillsjars-")).orDie
+      )(dir => ZIO.attemptBlocking(deleteTree(dir)).ignoreLogged).run
+
+      val git = checkout(s"https://github.com/$org/$repo.git", tmpDir.toFile, maybeCommit)
+        .mapError:
+          case _: java.util.concurrent.TimeoutException => DeployError(org, repo, RepoErrorKind.TooLarge(s"cloning took longer than $cloneTimeout"))
+          case _ => DeployError(org, repo, RepoErrorKind.NotFound)
+        .run
+
+      val version = extractVersion(git).run
+      // the version is what the checked out commit's own version is, not whatever the client sent
+      ZIO.fail(DeployError(org, repo, RepoErrorKind.InvalidVersion)).when(maybeVersion.exists(_ != version)).run
 
       val skillsDir = File(tmpDir.toFile, "skills")
-      val scanRoot = if skillsDir.isDirectory then skillsDir else tmpDir.toFile
-      val skillLocations = findSkills(scanRoot, org, repo)
+      val scanRoot = if Files.isDirectory(skillsDir.toPath, LinkOption.NOFOLLOW_LINKS) then skillsDir else tmpDir.toFile
+      val skillLocations = ZIO.attemptBlocking(findSkills(scanRoot, org, repo)).orDie
+        .someOrFail(DeployError(org, repo, RepoErrorKind.TooLarge(s"more than $maxSkills skills or $maxDirectories directories")))
+        .run
 
       ZIO.fail(DeployError(org, repo, RepoErrorKind.NoSkillsDirectory)).when(skillLocations.isEmpty).run
       validateNoOverlaps(org, repo, skillLocations).run
 
-      val licenses =
+      val licenses = ZIO.attemptBlocking:
         val ghLicenses = fetchGitHubLicense(org, repo)
         if ghLicenses.nonEmpty then ghLicenses
         else detectLicenses(tmpDir.toFile)
+      .orDie.run
       RepoInfo(skillLocations, version, licenses)
+
+  /** A ProgressMonitor that cancels the clone once `deadline` (java.lang.System.nanoTime) has passed. */
+  private class Deadline(deadline: Long) extends ProgressMonitor:
+    def start(totalTasks: Int): Unit = ()
+    def beginTask(title: String, totalWork: Int): Unit = ()
+    def update(completed: Int): Unit = ()
+    def endTask(): Unit = ()
+    def isCancelled: Boolean = java.lang.System.nanoTime > deadline
+    def showDuration(enabled: Boolean): Unit = ()
+
+  /**
+   * Clone `uri` into `dir`, with links as plain files, at `maybeCommit` (an abbreviated commit id) or
+   * else the default branch's head (a shallow clone). Fails with a TimeoutException after cloneTimeout.
+   */
+  def checkout(uri: String, dir: File, maybeCommit: Option[String]): IO[Throwable, Git] =
+    ZIO.attemptBlockingInterrupt:
+      val clone = Git.cloneRepository()
+        .setURI(uri)
+        .setDirectory(dir)
+        .setNoCheckout(true)
+        .setTimeout(cloneTimeout.toSeconds.toInt)
+        .setProgressMonitor(Deadline(java.lang.System.nanoTime + cloneTimeout.toNanos))
+      // a commit other than the head needs the history
+      if maybeCommit.isEmpty then clone.setDepth(1)
+      val git = clone.call()
+      val config = git.getRepository.getConfig
+      config.setBoolean(ConfigConstants.CONFIG_CORE_SECTION, null, ConfigConstants.CONFIG_KEY_SYMLINKS, false)
+      config.save()
+      git.reset().setMode(ResetCommand.ResetType.HARD).setRef(maybeCommit.getOrElse("HEAD")).call()
+      git
+    .timeoutFail(java.util.concurrent.TimeoutException())(cloneTimeout)
 
   private def extractVersion(git: Git): IO[DeployError, MavenCentral.Version] =
     ZIO.attemptBlocking:
@@ -86,42 +134,44 @@ object GitService:
       case Some((a, b)) => ZIO.fail(DeployError(org, repo, RepoErrorKind.OverlappingSkills(a, b)))
       case None => ZIO.unit
 
-  private def findSkills(repoDir: File, org: Org, repo: Repo): List[(SkillLocation, File)] =
-    def scan(dir: File, pathParts: List[String]): List[(SkillLocation, File)] =
-      val files = Option(dir.listFiles()).getOrElse(Array.empty[File]).toList
-      val hasSkillMd = files.exists(f => f.isFile && f.getName == "SKILL.md")
-      val thisSkill =
-        if hasSkillMd then
-          List((SkillLocation(org, repo, pathParts), dir))
-        else
-          Nil
-      val subSkills = files
-        .filter(f => f.isDirectory && !f.getName.startsWith("."))
-        .flatMap(subDir => scan(subDir, pathParts :+ subDir.getName))
-      thisSkill ++ subSkills
-    scan(repoDir, List.empty)
+  /** The directories with a SKILL.md under `repoDir`, or None past maxSkills or maxDirectories. */
+  private def findSkills(repoDir: File, org: Org, repo: Repo): Option[List[(SkillLocation, File)]] =
+    val paths = Files.walk(repoDir.toPath) // doesn't follow links
+    try
+      val dirs = paths.iterator.asScala
+        .filter(p => Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
+        .filterNot(p => repoDir.toPath.relativize(p).iterator.asScala.exists(_.toString.startsWith(".")))
+        .take(maxDirectories + 1)
+        .toList
+      val skills = dirs
+        .filter(d => Files.isRegularFile(d.resolve("SKILL.md"), LinkOption.NOFOLLOW_LINKS))
+        .map(d => (SkillLocation(org, repo, repoDir.toPath.relativize(d).iterator.asScala.map(_.toString).toList.filter(_.nonEmpty)), d.toFile))
+      Option.when(dirs.size <= maxDirectories && skills.size <= maxSkills)(skills)
+    finally paths.close()
 
   private val licenseFileNames = List("LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "LICENCE.md", "LICENCE.txt")
 
+  private def licenseFile(dir: File, name: String): Option[Path] =
+    Some(dir.toPath.resolve(name)).filter(p => Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) && Files.size(p) <= maxLicenseBytes)
+
   def detectLicenses(dir: File): List[License] =
     licenseFileNames.flatMap: name =>
-      val file = File(dir, name)
-      if file.isFile then
-        val content = String(Files.readAllBytes(file.toPath))
-        detectLicenseType(content).flatMap(Models.licenseFromSpdxId)
-      else
-        None
+      licenseFile(dir, name).flatMap: file =>
+        detectLicenseType(String(Files.readAllBytes(file))).flatMap(Models.licenseFromSpdxId)
     .distinct
 
   def findLicenseFile(dir: File): Option[String] =
-    licenseFileNames.find(name => File(dir, name).isFile)
+    licenseFileNames.find(name => licenseFile(dir, name).isDefined)
+
+  private val gitHubTimeout = java.time.Duration.ofSeconds(10)
 
   def fetchGitHubLicense(org: Org, repo: Repo): List[License] =
     try
-      val client = HttpClient.newHttpClient()
+      val client = HttpClient.newBuilder().connectTimeout(gitHubTimeout).build()
       val request = HttpRequest.newBuilder()
         .uri(URI.create(s"https://api.github.com/repos/$org/$repo/license"))
         .header("Accept", "application/vnd.github.v3+json")
+        .timeout(gitHubTimeout)
         .GET()
         .build()
       val response = client.send(request, HttpResponse.BodyHandlers.ofString())
@@ -150,7 +200,8 @@ object GitService:
     else if lower.contains("isc license") then Some("ISC")
     else None
 
-  private def deleteRecursive(file: File): Unit =
-    if file.isDirectory then
-      Option(file.listFiles()).getOrElse(Array.empty[File]).foreach(deleteRecursive)
-    file.delete()
+  /** Delete `dir` and everything in it, deleting a link itself rather than what it points to. */
+  def deleteTree(dir: Path): Unit =
+    val paths = Files.walk(dir) // doesn't follow links
+    try paths.iterator.asScala.toList.reverse.foreach(Files.deleteIfExists)
+    finally paths.close()

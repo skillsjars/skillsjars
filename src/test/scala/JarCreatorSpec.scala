@@ -41,8 +41,9 @@ object JarCreatorSpec extends ZIOSpecDefault:
           artifactId = MavenCentral.ArtifactId("myorg__myrepo__myskill")
           version = MavenCentral.Version("2026_02_16-abc1234")
 
+          files <- SkillFiles.list(tempDir).mapError(e => RuntimeException(e.toString))
           jarBytes <- JarCreator.create(
-            tempDir,
+            files,
             org,
             repo,
             List("myskill"),
@@ -90,8 +91,9 @@ object JarCreatorSpec extends ZIOSpecDefault:
           artifactId = MavenCentral.ArtifactId("myorg__myrepo__sub__path__myskill")
           version = MavenCentral.Version("2026_02_16-abc1234")
 
+          files <- SkillFiles.list(tempDir).mapError(e => RuntimeException(e.toString))
           jarBytes <- JarCreator.create(
-            tempDir,
+            files,
             org,
             repo,
             List("sub", "path", "myskill"),

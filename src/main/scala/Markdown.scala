@@ -31,11 +31,14 @@ object Markdown:
     val version = sj.versions.headOption.map(_.toString).getOrElse("<version>")
     s"${sj.groupId}:${sj.artifactId}:$version"
 
+  // Text from a client or a skill's author, on one line, so it can't add headings or coordinates of its own
+  private def oneLine(s: String): String = s.replaceAll("\\s+", " ").trim
+
   /** Render the catalog of SkillsJars as markdown, one entry per jar. */
   def skillsList(skillsJars: Seq[SkillsJar], maybeQuery: Option[String]): String =
     val header =
       maybeQuery match
-        case Some(q) => s"# SkillsJars matching \"$q\"\n"
+        case Some(q) => s"# SkillsJars matching \"${oneLine(q)}\"\n"
         case None    => "# SkillsJars\n"
 
     val intro =
@@ -50,8 +53,8 @@ object Markdown:
         skillsJars
           .sortBy(_.name.toLowerCase)
           .map: sj =>
-            val desc = if sj.description.nonEmpty then s"\n${sj.description}\n" else "\n"
-            s"""|## ${sj.name}
+            val desc = if sj.description.nonEmpty then s"\n${oneLine(sj.description)}\n" else "\n"
+            s"""|## ${oneLine(sj.name)}
                 |$desc
                 |`${coordinates(sj)}`
                 |""".stripMargin

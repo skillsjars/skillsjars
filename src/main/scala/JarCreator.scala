@@ -4,13 +4,11 @@ import zio.*
 import zio.compress.*
 import zio.stream.*
 
-import java.io.File
-import java.nio.file.Files
 
 object JarCreator:
 
   def create(
-    skillDir: File,
+    files: List[SkillFile],
     org: Org,
     repo: Repo,
     path: List[String],
@@ -41,25 +39,16 @@ object JarCreator:
     def dirEntry(name: String): (ArchiveEntry[Option, Any], ZStream[Any, Throwable, Byte]) =
       (ArchiveEntry(name = name, isDirectory = true), ZStream.empty)
 
-    val skillFileEntries = ZStream.fromJavaStream(Files.walk(skillDir.toPath))
-      .filterZIO(path => ZIO.attempt(!Files.isSameFile(path, skillDir.toPath)).orDie)
-      .filter: path =>
-        val relative = skillDir.toPath.relativize(path).toString.replace('\\', '/')
-        !relative.startsWith(".git")
-      .mapZIO: path =>
-        ZIO.attempt:
-          val relative = skillDir.toPath.relativize(path).toString.replace('\\', '/')
-          if Files.isDirectory(path) then
-            dirEntry(s"$resourcePrefix$relative/")
-          else
-            (ArchiveEntry(name = s"$resourcePrefix$relative"), ZStream.fromPath(path))
+    // the files SkillFiles listed (regular files only, with safe names), so nothing outside the skill is read
+    val skillFileEntries = ZStream.fromIterable(files).map: file =>
+      (ArchiveEntry(name = s"$resourcePrefix${file.relative}"), ZStream.fromPath(file.path))
 
     def parentDirs(path: String): List[String] =
       val segments = path.stripSuffix("/").split('/').toList
       segments.indices.drop(1).map(i => segments.take(i).mkString("", "/", "/")).toList
 
     val dirEntries = ZStream.fromIterable(
-      (parentDirs(resourcePrefix) ++ parentDirs(mavenPrefix)).distinct.map(dirEntry)
+      (parentDirs(resourcePrefix) ++ parentDirs(mavenPrefix) ++ files.flatMap(f => parentDirs(s"$resourcePrefix${f.relative}"))).distinct.map(dirEntry)
     )
 
     val staticEntries = ZStream(

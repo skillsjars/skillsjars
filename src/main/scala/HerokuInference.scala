@@ -9,6 +9,8 @@ trait HerokuInference:
   def req(prompt: String): ZIO[Client & Scope, Throwable, HerokuInference.MessageResponse]
 
 object HerokuInference:
+  private val timeout = 2.minutes
+
   case class Message(role: String = "user", content: String) derives Schema
 
   case class InferenceRequest(model: String, messages: List[Message]) derives Schema
@@ -41,10 +43,13 @@ object HerokuInference:
       defer:
           val client = ZIO.serviceWith[Client](_.addHeader(Authorization.Bearer(token = inferenceKey)).url(url)).run
           val inferenceRequest = InferenceRequest(inferenceModelId, List(Message(content = prompt)))
-          val resp = client.post("/v1/chat/completions")(Body.json(inferenceRequest)).run
+          val resp = client.post("/v1/chat/completions")(Body.json(inferenceRequest))
+            .timeoutFail(RuntimeException(s"Inference request timed out after $timeout"))(timeout).run
           if !resp.status.isSuccess then
-            val errorBody = resp.body.asString.run
-            ZIO.logError(s"Inference request failed.\n${prompt}\nStatus ${resp.status}\n$errorBody").run
+            // the prompt is a file an anonymous deployer wrote, so it isn't logged, and an error an
+            // attacker can cause (a file over the model's context) is a warning
+            val errorBody = resp.body.asString.map(_.take(1000)).run
+            ZIO.logWarning(s"Inference request failed: status ${resp.status}, prompt ${prompt.length} chars: $errorBody").run
             ZIO.fail(RuntimeException(s"Inference request failed with status ${resp.status}: $errorBody")).run
           else
             resp.body.asJson[MessageResponse].run

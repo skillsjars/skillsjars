@@ -39,7 +39,7 @@ object App extends ZIOAppDefault:
         case Some(DeployJobStatus.Failed(error)) =>
           Response.html(UI.deployJobError(error))
         case _ =>
-          Response.seeOther(zio.http.URL.decode(s"/deploy/$org/$repo/$version").toOption.get)
+          Response.seeOther(zio.http.URL(Path.root / "deploy" / org.toString / repo.toString / version.toString))
     .catchAll:
       case error: DeployError => ZIO.succeed(Response.html(UI.deployError(error)))
       case reason: String => ZIO.succeed(Response.html(UI.formError(reason)))
@@ -57,8 +57,19 @@ object App extends ZIOAppDefault:
         case None =>
           Response.html(UI.deployNotFound(org, repo))
 
+  // The pages load only their own stylesheet and script (no inline script or style), so the policy
+  // allows nothing else. `/` and the error bodies vary by Accept (HTML, markdown or JSON).
+  val securityHeaders: Middleware[Any] =
+    Middleware.addHeaders(Headers(
+      Header.Custom("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+      Header.Custom("X-Content-Type-Options", "nosniff"),
+      Header.Custom("X-Frame-Options", "DENY"),
+      Header.Custom("Referrer-Policy", "strict-origin-when-cross-origin"),
+      Header.Custom("Vary", "Accept"),
+    ))
+
   def appRoutes[A : Tag]: Routes[DeployJobs & Deployer[A] & A & SkillsJarCache & PluginVersions.Latest & Client & MavenCentralRepo & HerokuInference, Nothing] =
-    Routes(
+    val routes = Routes(
       Endpoints.search.implement(searchHandler),
       Endpoints.latest.implement(latestHandler),
       Method.GET / "setup" -> handler(PluginVersions.get.map(versions => Markdown.response(Markdown.setup(versions)))),
@@ -74,6 +85,7 @@ object App extends ZIOAppDefault:
     ) ++
       // the pages' stylesheet and script (the resources `skillsjars/skillsjars.css` and `skillsjars/skillsjars.js`)
       (Routes.serveResources(Path.empty / "static", "skillsjars") @@ Middleware.addHeader(Header.CacheControl.NoCache))
+    routes @@ securityHeaders
 
   private val serverLayer =
     ZLayer.fromZIO:
@@ -85,7 +97,7 @@ object App extends ZIOAppDefault:
     Client.default.map(env => ZEnvironment(env.get[Client] @@ ZClientAspect.requestLogging()))
 
   def run =
-    Server.serve(appRoutes[MavenCentral.Deploy.Sonatype] ++ SkillsMcp.routes).provide(
+    Server.serve(appRoutes[MavenCentral.Deploy.Sonatype] ++ (SkillsMcp.routes @@ securityHeaders)).provide(
       serverLayer,
       loggingClient,
       MavenCentral.Deploy.Sonatype.Live,

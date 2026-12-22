@@ -68,7 +68,10 @@ object SkillsMcp:
       defer:
         val dir = tempDir.run
         val fetched = ZIO.foreachPar(Chunk.fromIterable(gavs).sortBy(_.toString))(fetchOne(dir, _)).withParallelism(parallelism).run
-        val jars = fetched.flatten
+        val jars = ZIO.filter(fetched.flatten): (gav, jar) =>
+          SkillsJarLayout.withinLimits(jar)
+            .tap(ok => ZIO.logWarning(s"MCP skills: $gav is larger than a deploy allows; skipped").unless(ok))
+        .run
         logConflicts(jars).run
         val skills = McpSkillsJars.load(jars.map(_._2)).run
         ZIO.logInfo(s"MCP skills: serving ${skills.entries.size} skill(s) from ${jars.size} of ${gavs.size} SkillsJar(s)").run

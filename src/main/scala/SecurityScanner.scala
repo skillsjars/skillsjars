@@ -29,23 +29,23 @@ object SecurityScanner:
         |$fileContent
         |""".stripMargin
 
-  private def isTextFile(f: File): Boolean =
-    try
-      val bytes = Files.readAllBytes(f.toPath)
-      bytes.length < 512_000 && !bytes.contains(0)
-    catch case _: Exception => false
+  // the largest text file sent to the model; a bigger one fails the skill rather than going unscanned
+  val maxScanBytes = 512_000
 
-  private def readTextFiles(dir: File): List[(String, String)] =
-    def walk(f: File, rel: String): List[(String, String)] =
-      if f.isFile && isTextFile(f) then
-        try List(rel -> String(Files.readAllBytes(f.toPath), "UTF-8"))
-        catch case _: Exception => Nil
-      else if f.isDirectory then
-        Option(f.listFiles()).getOrElse(Array.empty[File]).toList
-          .filterNot(_.getName.startsWith("."))
-          .flatMap(child => walk(child, if rel.isEmpty then child.getName else s"$rel/${child.getName}"))
-      else Nil
-    walk(dir, "")
+  // inference requests in flight for one skill
+  private val parallelism = 4
+
+  /** The text files of `files` (no NUL byte) with their content; binary files are not scanned. */
+  private def readTextFiles(files: List[SkillFile]): IO[SkillError, List[(String, String)]] =
+    ZIO.foreach(files): file =>
+      ZIO.attemptBlocking(Files.readAllBytes(file.path)).orDie.flatMap: bytes =>
+        if bytes.contains(0) then
+          if file.segments == List("SKILL.md") then ZIO.fail(SkillError.InvalidSkillMd("SKILL.md must be text"))
+          else ZIO.none
+        else if bytes.length > maxScanBytes then
+          ZIO.fail(SkillError.TooLarge(s"${file.relative} is too large to scan (over ${maxScanBytes / 1000} KB)"))
+        else ZIO.some(file.relative -> String(bytes, "UTF-8"))
+    .map(_.flatten)
 
   private def stripMarkdownFences(s: String): String =
     val trimmed = s.trim
@@ -65,13 +65,18 @@ object SecurityScanner:
       val responseContent = ZIO.fromOption(msgResponse.choices.headOption.map(_.message.content)).orElseFail(SkillError.ScanInferenceError("No valid scan response")).run
       val json = stripMarkdownFences(responseContent)
       Body.fromString(json).asJson[List[SecurityFinding]]
-        .tapError(_ => ZIO.logWarning(s"Failed to parse security scan response for $fileName: $responseContent"))
+        .tapError(_ => ZIO.logWarning(s"Failed to parse security scan response for $fileName: ${responseContent.take(1000)}"))
         .orElseFail(SkillError.ScanParseError("Security scan returned an unparseable response"))
         .run
 
-  def scan(skillDir: File): ZIO[HerokuInference & Client & Scope, SkillError, Map[String, List[SecurityFinding]]] =
+  /** Scans the text files of `files`, the files that will be published. */
+  def scan(files: List[SkillFile]): ZIO[HerokuInference & Client & Scope, SkillError, Map[String, List[SecurityFinding]]] =
     defer:
-      val files = readTextFiles(skillDir)
-      ZIO.foreachPar(files): (name, content) =>
+      val texts = readTextFiles(files).run
+      ZIO.foreachPar(texts): (name, content) =>
         scanFile(name, content).map(name -> _)
+      .withParallelism(parallelism)
       .map(_.toMap).run
+
+  def scan(skillDir: File): ZIO[HerokuInference & Client & Scope, SkillError, Map[String, List[SecurityFinding]]] =
+    SkillFiles.list(skillDir).flatMap(scan)

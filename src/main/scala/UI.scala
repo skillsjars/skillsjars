@@ -917,6 +917,8 @@ object UI:
       case SkillError.ScanInferenceError(_) => "Security scan is temporarily unavailable. Please try again later."
       case SkillError.ScanParseError(_) => "Security scan returned an unexpected response. Please try again later."
       case SkillError.SecurityBlocked(findings) => s"Security blocked: ${findings.values.map(_.size).sum} finding(s)"
+      case SkillError.UnsafeFile(path, reason) => s"Can't publish $path: $reason"
+      case SkillError.TooLarge(reason) => s"The skill is too large: $reason"
 
   def deployError(error: DeployError): Dom =
     val message = error.kind match
@@ -926,6 +928,10 @@ object UI:
         val p1 = if path1.isEmpty then "/" else path1.mkString("/")
         val p2 = if path2.isEmpty then "/" else path2.mkString("/")
         s"Overlapping skills in ${error.org}/${error.repo}: '$p1' and '$p2'. A skill directory cannot be an ancestor of another."
+      case RepoErrorKind.InvalidName => "That isn't a GitHub owner and repository name"
+      case RepoErrorKind.InvalidVersion => s"That version isn't a commit of ${error.org}/${error.repo}"
+      case RepoErrorKind.TooLarge(reason) => s"${error.org}/${error.repo} is too large to deploy: $reason"
+      case RepoErrorKind.Busy => "Other deploys are running. Please try again in a few minutes."
 
     page(
       "Deploy Error",

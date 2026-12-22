@@ -18,6 +18,28 @@ object SkillParser:
 
   private def fail(reason: String) = SkillError.InvalidSkillMd(reason)
 
+  // YAML parsers recurse per level of nesting, and a StackOverflowError is fatal to the JVM (ZIO exits
+  // on it): scala-yaml here overflows near 1,500 levels and snakeyaml-engine (the MCP server's, reading
+  // published skills) near 1,000. The size limit also bounds block nesting, whose indentation grows
+  // with depth.
+  val maxFrontmatterChars = 16 * 1024
+  val maxFlowDepth = 32
+
+  // the Agent Skills specification's limit
+  val maxDescriptionChars = 1024
+
+  private def flowDepth(yaml: String): Int =
+    yaml.foldLeft((0, 0)):
+      case ((depth, max), '[' | '{') => (depth + 1, math.max(max, depth + 1))
+      case ((depth, max), ']' | '}') => (math.max(depth - 1, 0), max)
+      case (acc, _) => acc
+    ._2
+
+  private def checkLimits(yaml: String): IO[SkillError, Unit] =
+    if yaml.length > maxFrontmatterChars then ZIO.fail(fail(s"YAML frontmatter is longer than $maxFrontmatterChars characters"))
+    else if flowDepth(yaml) > maxFlowDepth then ZIO.fail(fail(s"YAML frontmatter is nested more than $maxFlowDepth levels"))
+    else ZIO.unit
+
   private def requireScalar(mappings: Map[Node, Node], field: String): IO[SkillError, String] =
     ZIO.fromOption:
       mappings.collectFirst:
@@ -28,6 +50,7 @@ object SkillParser:
     defer:
       val yamlStr = ZIO.fromOption(extractFrontmatter(content))
         .orElseFail(fail("No YAML frontmatter found")).run
+      checkLimits(yamlStr).run
       val node = ZIO.fromEither(yamlStr.asNode)
         .mapError(e => fail(s"Invalid YAML: ${e.msg}")).run
       val mappings = node match
@@ -36,6 +59,8 @@ object SkillParser:
 
       val name = requireScalar(mappings, "name").run
       val description = requireScalar(mappings, "description").run
+      ZIO.fail(fail(s"description must be at most $maxDescriptionChars characters"))
+        .when(description.length > maxDescriptionChars).run
 
       val licenseNode = mappings.collectFirst:
         case (ScalarNode(key, _), value) if key == "license" => value
