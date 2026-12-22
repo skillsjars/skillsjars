@@ -41,6 +41,10 @@ object SkillsJarsGuard:
 
   val layer: ZLayer[Any, Config.Error, Guard] = ZLayer.scoped(make())
 
-  /** `routes` behind the guard, with the request logger (and what identifies a client) inside it, so its lines carry the guard's annotations. */
+  /**
+   * `routes` behind the guard, with the request logger (and what identifies a client) inside it and
+   * the request id outside it, so the request-served line carries `request_id` and the guard's
+   * annotations.
+   */
   def apply[Env, Err](routes: Routes[Env, Err]): Routes[Env & Guard, Err] =
-    routes @@ Middleware.requestLogging(loggedRequestHeaders = ClientId.identifyingHeaders) @@ Guard.fromEnvironment
+    routes @@ Middleware.requestLogging(loggedRequestHeaders = ClientId.identifyingHeaders) @@ AppLogging.requestId @@ Guard.fromEnvironment

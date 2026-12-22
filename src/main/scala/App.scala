@@ -7,6 +7,9 @@ import zio.http.*
 
 object App extends ZIOAppDefault:
 
+  // JSON logs at INFO, inherited by every fiber the server forks (AppLogging)
+  override val bootstrap: ZLayer[ZIOAppArgs, Any, Any] = AppLogging.json
+
   private def searchHandler(maybeQuery: Option[String], maybeBuildTool: Option[BuildTool]): ZIO[SkillsJarCache, SkillsJarService.ServiceError, Endpoints.SearchResults] =
     val query = maybeQuery.filter(_.nonEmpty)
     // Maven is the UI's default build tool selection.

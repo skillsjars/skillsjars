@@ -306,6 +306,37 @@ object HostileInputSpec extends ZIOSpecDefault:
             afterProbe != "page",
           )
     ),
+    suite("logging")(
+      test("every entry made while a request is handled carries its X-Request-ID as request_id"):
+        defer:
+          val guard = SkillsJarsGuard.make().run
+          val routes = SkillsJarsGuard(Routes(Method.GET / "docs" -> handler(ZIO.logInfo("handled").as(Response.text("page"))))).provideEnvironment(ZEnvironment(guard))
+          routes.runZIO(from("10.0.0.5", Request.get(URL(zio.http.Path.root / "docs"))).addHeader("X-Request-ID", "abc123")).run
+          routes.runZIO(from("10.0.0.5", Request.get(URL(zio.http.Path.root / "docs")))).run
+          val entries = ZTestLogger.logOutput.run
+          val handled = entries.filter(_.message() == "handled")
+          val served = entries.filter(_.message() == "Http request served")
+          assertTrue(
+            handled.map(_.annotations.get("request_id")) == Chunk(Some("abc123"), None),
+            served.map(_.annotations.get("request_id")) == Chunk(Some("abc123"), None),
+            served.forall(_.annotations.get("client_ip").contains("10.0.0.5")),
+          )
+    ),
+    suite("json logs")(
+      test("an entry, its annotations and a multi-line cause are one JSON object on one line"):
+        val logger = AppLogging.format.toJsonLogger
+        val line = logger(Trace.empty, FiberId.None, LogLevel.Error, () => "boom\nsecond line", Cause.fail(RuntimeException("bad\nworse")),
+          FiberRefs.empty, Nil, Map("request_id" -> "abc123"))
+        val json = zio.json.ast.Json.decoder.decodeJson(line).toOption.flatMap(_.asObject)
+        assertTrue(
+          !line.contains("\n"),
+          json.flatMap(_.get("level")).flatMap(_.asString).contains("ERROR"),
+          json.flatMap(_.get("message")).flatMap(_.asString).contains("boom\nsecond line"),
+          json.flatMap(_.get("request_id")).flatMap(_.asString).contains("abc123"),
+          json.flatMap(_.get("cause")).flatMap(_.asString).exists(_.contains("worse")),
+          json.flatMap(_.get("timestamp")).isDefined,
+        )
+    ),
     suite("pages")(
       test("pages are sent with a content security policy and nosniff"):
         defer:

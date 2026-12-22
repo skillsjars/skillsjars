@@ -52,7 +52,7 @@ lazy val root = (project in file("."))
       "dev.zio" %% "zio-config"           % "4.1.3",
       "dev.zio" %% "zio-config-typesafe"  % "4.1.3",
 
-      "org.slf4j" % "slf4j-simple" % "2.0.20",
+      "dev.zio" %% "zio-logging-slf4j2-bridge" % "2.5.5",
 
       "dev.zio" %% "zio-test"           % zioVersion % Test,
       "dev.zio" %% "zio-test-sbt"       % zioVersion % Test,
