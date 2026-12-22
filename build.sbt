@@ -40,7 +40,7 @@ lazy val root = (project in file("."))
       "dev.zio" %% "zio-http"               % "3.12.0",
       "com.jamesward" %% "zio-http-mcp"     % "0.16.3",
       "com.jamesward" %% "zio-mavencentral" % "0.20.0",
-      "com.jamesward" %% "zio-http-guard"   % "0.4.0",
+      "com.jamesward" %% "zio-http-guard"   % "0.4.1",
       // Previously transitive via zio-mavencentral <= 0.5.4; now declared
       // directly because zio-mavencentral dropped its zip dep.
       "dev.zio" %% "zio-streams-compress-zip" % "3.0.2",
