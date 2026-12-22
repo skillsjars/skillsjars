@@ -23,7 +23,7 @@ object App extends ZIOAppDefault:
           case Some(_: SkillsJarService.NotFound) => ZIO.logWarning(s"latest not found $groupId:$artifactId")
           case _ => ZIO.logErrorCause(s"latest failed $groupId:$artifactId", cause)
 
-  private def deployHandler[A : Tag](request: Request, tailwind: URL): ZIO[DeployJobs & Deployer[A] & A & Client & MavenCentralRepo & HerokuInference, Nothing, Response] =
+  private def deployHandler[A : Tag](request: Request): ZIO[DeployJobs & Deployer[A] & A & Client & MavenCentralRepo & HerokuInference, Nothing, Response] =
     defer:
       val deployJobs = ZIO.service[DeployJobs].run
       val formResult = request.body.asURLEncodedForm.mapError(e => s"Invalid form: ${e.getMessage}").run
@@ -35,45 +35,45 @@ object App extends ZIOAppDefault:
       val version = deployJobs.start[A](org, repo, maybeVersion).run
       deployJobs.get(org, repo, version).run match
         case Some(DeployJobStatus.Done(results)) =>
-          Response.html(UI.deployDone(results, tailwind))
+          Response.html(UI.deployDone(results))
         case Some(DeployJobStatus.Failed(error)) =>
-          Response.html(UI.deployJobError(error, tailwind))
+          Response.html(UI.deployJobError(error))
         case _ =>
           Response.seeOther(zio.http.URL.decode(s"/deploy/$org/$repo/$version").toOption.get)
     .catchAll:
-      case error: DeployError => ZIO.succeed(Response.html(UI.deployError(error, tailwind)))
-      case reason: String => ZIO.succeed(Response.html(UI.formError(reason, tailwind)))
+      case error: DeployError => ZIO.succeed(Response.html(UI.deployError(error)))
+      case reason: String => ZIO.succeed(Response.html(UI.formError(reason)))
 
-  private def deployStatusHandler(org: String, repo: String, version: String, tailwind: URL): ZIO[DeployJobs, Nothing, Response] =
+  private def deployStatusHandler(org: String, repo: String, version: String): ZIO[DeployJobs, Nothing, Response] =
     defer:
       val deployJobs = ZIO.service[DeployJobs].run
       deployJobs.get(Org(org), Repo(repo), MavenCentral.Version(version)).run match
         case Some(DeployJobStatus.Running) =>
-          Response.html(UI.deployInProgress(org, repo, tailwind))
+          Response.html(UI.deployInProgress(org, repo))
         case Some(DeployJobStatus.Done(results)) =>
-          Response.html(UI.deployDone(results, tailwind))
+          Response.html(UI.deployDone(results))
         case Some(DeployJobStatus.Failed(error)) =>
-          Response.html(UI.deployJobError(error, tailwind))
+          Response.html(UI.deployJobError(error))
         case None =>
-          Response.html(UI.deployNotFound(org, repo, tailwind))
+          Response.html(UI.deployNotFound(org, repo))
 
-  def appRoutes[A : Tag](webJars: WebJars): Routes[DeployJobs & Deployer[A] & A & SkillsJarCache & PluginVersions.Latest & Client & MavenCentralRepo & HerokuInference, Nothing] =
-    val tailwind = webJars.url("tailwindcss__browser", "/dist/index.global.js")
-
+  def appRoutes[A : Tag]: Routes[DeployJobs & Deployer[A] & A & SkillsJarCache & PluginVersions.Latest & Client & MavenCentralRepo & HerokuInference, Nothing] =
     Routes(
-      Endpoints.search(tailwind).implement(searchHandler),
+      Endpoints.search.implement(searchHandler),
       Endpoints.latest.implement(latestHandler),
       Method.GET / "setup" -> handler(PluginVersions.get.map(versions => Markdown.response(Markdown.setup(versions)))),
-      Method.GET / "docs" -> handler(PluginVersions.get.map(versions => Response.html(UI.docs(tailwind, versions)))),
+      Method.GET / "docs" -> handler(PluginVersions.get.map(versions => Response.html(UI.docs(versions)))),
       Method.GET / "favicon.ico" -> Handler.fromResource("public/favicon.ico").orDie,
       Method.GET / "favicon.png" -> Handler.fromResource("public/favicon.png").orDie,
       Method.POST / "deploy" -> Handler.fromFunctionZIO[Request]: request =>
-        deployHandler[A](request, tailwind)
+        deployHandler[A](request)
       ,
       Method.GET / "deploy" / string("org") / string("repo") / string("version") -> handler: (org: String, repo: String, version: String, _: Request) =>
-        deployStatusHandler(org, repo, version, tailwind)
+        deployStatusHandler(org, repo, version)
       ,
-    ) ++ webJars.routes
+    ) ++
+      // the pages' stylesheet and script (the resources `skillsjars/skillsjars.css` and `skillsjars/skillsjars.js`)
+      (Routes.serveResources(Path.empty / "static", "skillsjars") @@ Middleware.addHeader(Header.CacheControl.NoCache))
 
   private val serverLayer =
     ZLayer.fromZIO:
@@ -85,7 +85,7 @@ object App extends ZIOAppDefault:
     Client.default.map(env => ZEnvironment(env.get[Client] @@ ZClientAspect.requestLogging()))
 
   def run =
-    Server.serve(appRoutes[MavenCentral.Deploy.Sonatype](WebJarsLive()) ++ SkillsMcp.routes).provide(
+    Server.serve(appRoutes[MavenCentral.Deploy.Sonatype] ++ SkillsMcp.routes).provide(
       serverLayer,
       loggingClient,
       MavenCentral.Deploy.Sonatype.Live,

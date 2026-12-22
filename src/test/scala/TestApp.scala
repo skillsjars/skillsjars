@@ -5,7 +5,7 @@ import zio.http.*
 object TestApp extends ZIOAppDefault:
 
   def run =
-    Server.serve(App.appRoutes[Any](WebJarsDev()) ++ SkillsMcp.routes).provide(
+    Server.serve(App.appRoutes[Any] ++ SkillsMcp.routes).provide(
       Server.default,
       Client.default,
       MockDeployer.layerWithCheck,

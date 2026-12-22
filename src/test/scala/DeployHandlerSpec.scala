@@ -13,7 +13,7 @@ object DeployHandlerSpec extends ZIOSpecDefault:
       val request = Request.post(URL.decode("/deploy").toOption.get, body)
 
       defer:
-        val routes = App.appRoutes[Any](WebJarsDev()).sandbox
+        val routes = App.appRoutes[Any].sandbox
         val response = routes.runZIO(request).run
         val bodyString = response.body.asString.run
         // Repo doesn't exist, so we get an error — but NOT about missing params
@@ -32,7 +32,7 @@ object DeployHandlerSpec extends ZIOSpecDefault:
       val request = Request.post(URL.decode("/deploy").toOption.get, body)
 
       defer:
-        val routes = App.appRoutes[Any](WebJarsDev()).sandbox
+        val routes = App.appRoutes[Any].sandbox
         val response = routes.runZIO(request).run
         val location = response.header(Header.Location).get.url.encode
 

@@ -75,7 +75,8 @@ Scala ZIO
 
 ZIO HTTP (HTTP client & server)
 - Template2 for web UI
-- TailwindCSS for styling (via a WebJar)
+- Tailwind CSS for styling: `tw"…"` classes, compiled into a stylesheet in the build (sbt-tailwind4s)
+- Page scripts in Scala.js (the `client` module)
 
 zio-mavencentral
 - For querying & deploying to Maven Central

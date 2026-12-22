@@ -37,7 +37,7 @@ object EndpointsSpec extends ZIOSpecDefault:
   private def get(path: String, accept: Option[String]) =
     val request = Request.get(URL.decode(path).toOption.get)
     defer:
-      val routes = App.appRoutes[Any](WebJarsDev()).sandbox
+      val routes = App.appRoutes[Any].sandbox
       val response = routes.runZIO(accept.fold(request)(request.addHeader("accept", _))).run
       val body = response.body.asString.run
       (response, body)
@@ -118,6 +118,28 @@ object EndpointsSpec extends ZIOSpecDefault:
             panelTag(docs, "sbt").exists(_.contains("hidden")),
             panelTag(docs, "sjm").exists(_.contains("hidden")),
             docs.contains("sjm --dir .kiro/skills install anthropics__skills__pdf"),
+          )
+      ,
+      test("pages link the compiled stylesheet and the client's script, with no inline script"):
+        defer:
+          val (_, index) = get("/", Some("text/html")).run
+          val (_, docs) = get("/docs", Some("text/html")).run
+          val (css, cssBody) = get("/static/skillsjars.css", None).run
+          val (js, jsBody) = get("/static/skillsjars.js", None).run
+          assertTrue(
+            List(index, docs).forall(page =>
+              page.contains("""<link rel="stylesheet" href="/static/skillsjars.css"/>""") &&
+                page.contains("""<script src="/static/skillsjars.js" defer></script>""") &&
+                !page.contains("<script>") && !page.contains("onclick=")
+            ),
+            index.contains("""data-copy="snippet-myorg__myrepo__myskill""""),
+            index.contains("""data-artifact-id="myorg__myrepo__myskill""""),
+            css.status.code == 200,
+            contentType(css).exists(_.contains("text/css")),
+            cssBody.contains(".bg-gray-50"),
+            cssBody.contains(".animate-spin"),
+            js.status.code == 200,
+            jsBody.contains("data-tab-group"),
           )
       ,
       // zio-http's Endpoint default when the header is absent; browsers and curl always send one.

@@ -92,33 +92,33 @@ object Endpoints:
   private def markdown[A](render: A => String): List[(MediaType, BinaryCodecWithSchema[A])] =
     markdownMediaTypes.map(renderOnly[A](_)(render))
 
-  private def searchResultsCodec(tailwind: URL): HttpContentCodec[SearchResults] =
+  private val searchResultsCodec: HttpContentCodec[SearchResults] =
     HttpContentCodec.from(
-      html(r => UI.index(r.skillsJars, r.query, r.buildTool, tailwind)),
+      html(r => UI.index(r.skillsJars, r.query, r.buildTool)),
       json(searchResultsJsonSchema) +: markdown[SearchResults](r => Markdown.skillsList(r.skillsJars, r.query))*,
     )
 
-  private def searchErrorCodec(tailwind: URL): HttpContentCodec[ServiceError] =
+  private val searchErrorCodec: HttpContentCodec[ServiceError] =
     HttpContentCodec.from(
-      html(e => UI.index(Seq.empty, None, BuildTool.Maven, tailwind, Some(e))),
+      html(e => UI.index(Seq.empty, None, BuildTool.Maven, Some(e))),
       json(serviceErrorJsonSchema) +: markdown[ServiceError](e => s"# Error\n\n${serviceErrorMessage(e)}\n")*,
     )
 
-  private def searchRequestErrorCodec(tailwind: URL): HttpContentCodec[HttpCodecError] =
+  private val searchRequestErrorCodec: HttpContentCodec[HttpCodecError] =
     HttpContentCodec.from(
-      html(e => UI.requestError(requestErrorMessage(e), tailwind)),
+      html(e => UI.requestError(requestErrorMessage(e))),
       json(requestErrorJsonSchema) +: markdown[HttpCodecError](e => s"# Invalid request\n\n${requestErrorMessage(e)}\n")*,
     )
 
-  def search(tailwind: URL) =
-    given HttpContentCodec[SearchResults] = searchResultsCodec(tailwind)
-    given HttpContentCodec[ServiceError] = searchErrorCodec(tailwind)
+  val search =
+    given HttpContentCodec[SearchResults] = searchResultsCodec
+    given HttpContentCodec[ServiceError] = searchErrorCodec
     Endpoint(Method.GET / Root)
       .query(HttpCodec.query[String]("q").optional)
       .query(HttpCodec.query[BuildTool]("bt").optional)
       .out[SearchResults]
       .outError[ServiceError](Status.BadGateway)
-      .outCodecError(requestErrorCodec(searchRequestErrorCodec(tailwind)))
+      .outCodecError(requestErrorCodec(searchRequestErrorCodec))
 
   private val groupIdCodec = PathCodec.string("groupId").transform(MavenCentral.GroupId(_))(_.toString)
   private val artifactIdCodec = PathCodec.string("artifactId").transform(MavenCentral.ArtifactId(_))(_.toString)

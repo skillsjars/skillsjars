@@ -82,7 +82,7 @@ object MarkdownSpec extends ZIOSpecDefault:
     suite("routes")(
       test("GET /setup returns markdown instructions"):
         defer:
-          val routes = App.appRoutes[Any](WebJarsDev()).sandbox
+          val routes = App.appRoutes[Any].sandbox
           val response = routes.runZIO(Request.get(URL.decode("/setup").toOption.get)).run
           val body = response.body.asString.run
           assertTrue(
@@ -94,7 +94,7 @@ object MarkdownSpec extends ZIOSpecDefault:
       test("GET / with Accept: text/markdown returns the skills list as markdown"):
         val request = Request.get(URL.decode("/").toOption.get).addHeader("accept", "text/markdown")
         defer:
-          val routes = App.appRoutes[Any](WebJarsDev()).sandbox
+          val routes = App.appRoutes[Any].sandbox
           val response = routes.runZIO(request).run
           val body = response.body.asString.run
           assertTrue(
@@ -106,7 +106,7 @@ object MarkdownSpec extends ZIOSpecDefault:
       test("GET / without a markdown Accept header still returns HTML"):
         val request = Request.get(URL.decode("/").toOption.get).addHeader("accept", "text/html")
         defer:
-          val routes = App.appRoutes[Any](WebJarsDev()).sandbox
+          val routes = App.appRoutes[Any].sandbox
           val response = routes.runZIO(request).run
           val body = response.body.asString.run
           assertTrue(
@@ -118,7 +118,7 @@ object MarkdownSpec extends ZIOSpecDefault:
       ,
       test("GET /docs shows updated plugin version and agent instructions"):
         defer:
-          val routes = App.appRoutes[Any](WebJarsDev()).sandbox
+          val routes = App.appRoutes[Any].sandbox
           val response = routes.runZIO(Request.get(URL.decode("/docs").toOption.get)).run
           val body = response.body.asString.run
           assertTrue(
