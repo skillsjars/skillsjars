@@ -122,8 +122,11 @@ object HostileInputSpec extends ZIOSpecDefault:
           val lightweight = checkedOutTag(repoDir, dir.resolve("light"), "v1.0.0").run
           val annotated = checkedOutTag(repoDir, dir.resolve("annotated"), "v1.0.1").run
           val missing = failure(checkedOutTag(repoDir, dir.resolve("missing"), "v2.0.0")).run
+          // a deploy page knows only the version, 1.0.0, so that finds the tag v1.0.0
+          val byVersion = checkedOutTag(repoDir, dir.resolve("byVersion"), "1.0.0").run
           assertTrue(
             lightweight == (true, false),
+            byVersion == (true, false),
             annotated == (true, false),
             missing.exists { case GitService.CheckoutFailure.TagNotFound => true; case _ => false },
           )

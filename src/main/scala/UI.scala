@@ -834,7 +834,14 @@ object UI:
       currentPath = "/docs",
     )
 
-  def deployNotFound(org: String, repo: String): Dom =
+  /**
+   * The page of a deploy this server has no job for (it finished over a day ago, or the server
+   * restarted). Its button deploys that version again: a dated version names its commit, any other
+   * is a release, deployed from its tag.
+   */
+  def deployNotFound(org: String, repo: String, version: String): Dom =
+    val target = Versions.DatedVersion.parse(version).map(_ => "version" -> version)
+      .orElse(Versions.GitTag.parse(version).map(_ => "tag" -> version))
     page(
       "Deploy Not Found",
       div(
@@ -844,18 +851,20 @@ object UI:
           p(`class` := tw"font-semibold text-amber-800", "Deploy job not found"),
           p(`class` := tw"text-sm text-amber-700 mt-1", s"No deploy found for $org/$repo at this version."),
         ),
-        form(
-          `class` := tw"mt-6",
-          action := "/deploy",
-          method := "post",
+        target.fold(Dom.empty): (field, targetValue) =>
+          form(
+            `class` := tw"mt-6",
+            action := "/deploy",
+            method := "post",
             input(`type` := "hidden", name := "org", value := org),
-          input(`type` := "hidden", name := "repo", value := repo),
-          button(
-            `type` := "submit",
-            `class` := tw"px-6 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 cursor-pointer",
-            s"Deploy $org/$repo",
+            input(`type` := "hidden", name := "repo", value := repo),
+            input(`type` := "hidden", name := field, value := targetValue),
+            button(
+              `type` := "submit",
+              `class` := tw"px-6 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 cursor-pointer",
+              s"Deploy $org/$repo $version",
+            ),
           ),
-        ),
       ),
     )
 

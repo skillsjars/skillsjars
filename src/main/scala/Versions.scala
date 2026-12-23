@@ -37,6 +37,11 @@ object Versions:
     extension (t: GitTag)
       def ref: String = s"refs/tags/$t"
       def version: MavenCentral.Version = MavenCentral.Version(t.stripPrefix("v"))
+      /**
+       * The tags with this tag's version, it first: `v1.2.3` and `1.2.3`. A deploy page knows only
+       * the version, so redeploying it names either.
+       */
+      def withSameVersion: List[GitTag] = List(t, if t.startsWith("v") then t.stripPrefix("v") else s"v$t")
 
   enum DeployTarget derives CanEqual:
     case Head

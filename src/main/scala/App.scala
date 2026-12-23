@@ -70,7 +70,7 @@ object App extends ZIOAppDefault:
         case Some(DeployJobStatus.Failed(error)) =>
           Response.html(UI.deployJobError(error))
         case None =>
-          Response.html(UI.deployNotFound(org, repo))
+          Response.html(UI.deployNotFound(org, repo, version))
 
   // The pages load only their own stylesheet and script (no inline script or style), so the policy
   // allows nothing else. `/` and the error bodies vary by Accept (HTML, markdown or JSON).

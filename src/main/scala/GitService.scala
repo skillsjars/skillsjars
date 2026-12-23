@@ -95,20 +95,22 @@ object GitService:
    */
   def checkout(uri: String, dir: File, target: DeployTarget): IO[CheckoutFailure, Git] =
     ZIO.attemptBlockingInterrupt:
-      val found = target match
-        // a clone of a tag the repo doesn't have fails like any other clone, so look first
+      val resolved = target match
+        // a clone of a tag the repo doesn't have fails like any other clone, so look first, for the
+        // tag or else the other tag with its version (`v1.2.3` or `1.2.3`)
         case DeployTarget.Tag(tag) =>
-          Git.lsRemoteRepository().setRemote(uri).setTags(true).setHeads(false).setTimeout(cloneTimeout.toSeconds.toInt)
-            .call().asScala.exists(_.getName == tag.ref)
-        case DeployTarget.Head | DeployTarget.Commit(_) => true
-      Option.when(found):
+          val refs = Git.lsRemoteRepository().setRemote(uri).setTags(true).setHeads(false).setTimeout(cloneTimeout.toSeconds.toInt)
+            .call().asScala.map(_.getName).toSet
+          tag.withSameVersion.find(t => refs.contains(t.ref)).map(DeployTarget.Tag(_))
+        case DeployTarget.Head | DeployTarget.Commit(_) => Some(target)
+      resolved.map: found =>
         val clone = Git.cloneRepository()
           .setURI(uri)
           .setDirectory(dir)
           .setNoCheckout(true)
           .setTimeout(cloneTimeout.toSeconds.toInt)
           .setProgressMonitor(Deadline(java.lang.System.nanoTime + cloneTimeout.toNanos))
-        val ref = target match
+        val ref = found match
           case DeployTarget.Head =>
             clone.setDepth(1)
             "HEAD"
