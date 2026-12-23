@@ -37,13 +37,36 @@ object HerokuInference:
                               usage: MessageUsage
                             ) derives Schema
 
-  case class Live(inferenceUrl: String, inferenceKey: String, inferenceModelId: String) extends HerokuInference:
-    private val url = URL.decode(inferenceUrl).getOrElse(throw new RuntimeException("invalid inference url"))
+  /**
+   * The model the security scan uses, from the app's own `SECURITY_SCAN_MODEL` or else this. Not the
+   * add-on's `INFERENCE_MODEL_ID`: the add-on owns that var and, on the Standard plan, sets it to
+   * `standard` (not a model) every time it updates its config, undoing any change.
+   */
+  val defaultModel = "claude-sonnet-5-5"
+
+  /** An entry of the add-on's `/available-models`. */
+  case class AvailableModel(
+    @fieldName("model_id") modelId: String,
+    @fieldName("type") types: List[String],
+    state: String,
+  ) derives Schema
+
+  /** Why `model` can't do the scan's chat completions, given the add-on's `available` models. */
+  def unavailable(model: String, available: List[AvailableModel]): Option[String] =
+    available.find(_.modelId == model) match
+      case None => Some(s"$model isn't a model the inference add-on offers (it offers ${available.map(_.modelId).sorted.mkString(", ")})")
+      case Some(m) if !m.types.contains("text-to-text") => Some(s"$model isn't a chat (text-to-text) model")
+      case Some(m) if m.state != "active" => Some(s"$model is ${m.state}, not active")
+      case Some(_) => None
+
+  case class Live(url: URL, inferenceKey: String, model: String) extends HerokuInference:
+    private def authorized: URIO[Client, Client] =
+      ZIO.serviceWith[Client](_.addHeader(Authorization.Bearer(token = inferenceKey)).url(url))
 
     def req(system: String, user: String): ZIO[Client & Scope, Throwable, MessageResponse] =
       defer:
-          val client = ZIO.serviceWith[Client](_.addHeader(Authorization.Bearer(token = inferenceKey)).url(url)).run
-          val inferenceRequest = InferenceRequest(inferenceModelId, List(Message("system", system), Message("user", user)))
+          val client = authorized.run
+          val inferenceRequest = InferenceRequest(model, List(Message("system", system), Message("user", user)))
           val resp = client.post("/v1/chat/completions")(Body.json(inferenceRequest))
             .timeoutFail(RuntimeException(s"Inference request timed out after $timeout"))(timeout).run
           if !resp.status.isSuccess then
@@ -55,11 +78,31 @@ object HerokuInference:
           else
             resp.body.asJson[MessageResponse].run
 
-  val live: ZLayer[Any, Throwable, HerokuInference] =
-    ZLayer.fromZIO:
-      defer:
-        val system = ZIO.system.run
-        val inferenceUrl = system.env("INFERENCE_URL").map(_.filter(_.nonEmpty)).someOrFail(new RuntimeException("INFERENCE_URL env var not set")).run
-        val inferenceKey = system.env("INFERENCE_KEY").map(_.filter(_.nonEmpty)).someOrFail(new RuntimeException("INFERENCE_KEY env var not set")).run
-        val inferenceModelId = system.env("INFERENCE_MODEL_ID").map(_.filter(_.nonEmpty)).someOrFail(new RuntimeException("INFERENCE_MODEL_ID env var not set")).run
-        HerokuInference.Live(inferenceUrl, inferenceKey, inferenceModelId)
+    /** Logs an ERROR when the add-on doesn't offer `model` for chat, as every scan would then fail. */
+    def checkModel: URIO[Client, Unit] =
+      ZIO.scoped:
+        for
+          client    <- authorized
+          resp      <- client.get("/available-models").timeoutFail(RuntimeException("timed out"))(30.seconds)
+          available <- if resp.status.isSuccess then resp.body.asJson[List[AvailableModel]]
+                       else ZIO.fail(RuntimeException(s"status ${resp.status}"))
+          _         <- unavailable(model, available).fold(ZIO.logInfo(s"Security scan model: $model"))(reason =>
+                         ZIO.logError(s"Security scans will fail: $reason. Set SECURITY_SCAN_MODEL to one it offers."))
+        yield ()
+      .catchAllCause(cause => ZIO.logWarningCause(s"Couldn't check the security scan model $model against the inference add-on", cause))
+
+  private def required(system: System, name: String): IO[RuntimeException, String] =
+    system.env(name).orDie.map(_.filter(_.nonEmpty)).someOrFail(RuntimeException(s"$name env var not set"))
+
+  /** From the add-on's `INFERENCE_URL` and `INFERENCE_KEY`; checks the model in the background. */
+  val live: ZLayer[Client, Throwable, HerokuInference] =
+    ZLayer.scoped:
+      for
+        system <- ZIO.system
+        rawUrl <- required(system, "INFERENCE_URL")
+        url    <- ZIO.fromEither(URL.decode(rawUrl)).orElseFail(RuntimeException("INFERENCE_URL isn't a URL"))
+        key    <- required(system, "INFERENCE_KEY")
+        model  <- system.env("SECURITY_SCAN_MODEL").orDie.map(_.filter(_.nonEmpty).getOrElse(defaultModel))
+        live    = Live(url, key, model)
+        _      <- live.checkModel.forkScoped
+      yield live
