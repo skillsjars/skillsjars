@@ -29,7 +29,7 @@ add the dependency to `build.sbt` with `% Skills`, then re-run extraction.
 
 - Heroku app `skillsjars`, https://www.skillsjars.com, web Basic ×1 (`-Xmx300m`), add-on `heroku-inference:standard`. Buildpacks `heroku/jvm`, then `https://github.com/jamesward/buildpack-scala`; Java 25 by `system.properties`. Deploys from `main`.
 - Logs: one JSON object per line (zio-logging's console JSON logger with the SLF4J bridge, `AppLogging.json`, installed as `App`'s `bootstrap`, INFO floor). Every entry made during a request has `request_id` (Heroku's `X-Request-ID`, `AppLogging.requestId`) and the guard's `client_ip`, `guard_tier`, `guard_reason`. Tests: `HostileInputSpec` "logging" and "json logs".
-- Runtime metrics (`log-runtime-metrics`) are off: the owner turns them on with `heroku labs:enable log-runtime-metrics -a skillsjars` and a restart.
+- Runtime metrics (`log-runtime-metrics`) are on.
 - Guard budgets: `POST /deploy`, `GUARD_DEPLOY_NEW_KEYS_PER_CLIENT` / `GUARD_DEPLOY_NEW_KEYS_WINDOW` (see "Hostile input").
 
 ## Hostile input
