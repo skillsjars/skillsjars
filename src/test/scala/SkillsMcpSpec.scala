@@ -53,8 +53,10 @@ object SkillsMcpSpec extends ZIOSpecDefault:
           case Exit.Failure(_) => Duration.Zero
         .map(SkillsJarCache(_))
 
-  private def config(port: Int, version: ProtocolVersion) =
-    McpClientConfig(s"http://localhost:$port/mcp", preferredVersion = version)
+  private def config(port: Int, version: ProtocolVersion, query: String = "") =
+    McpClientConfig(s"http://localhost:$port/mcp$query", preferredVersion = version)
+
+  private val otherSkill = skillsJar("myorg", "myrepo", "other")
 
   private val skillUri = McpSkillUri.parse("skill://myorg/myrepo/myskill/SKILL.md").toOption.get
 
@@ -115,6 +117,45 @@ object SkillsMcpSpec extends ZIOSpecDefault:
         SkillsMcp.current.run
         val fetched = ZIO.serviceWithZIO[Ref[Chunk[GroupArtifactVersion]]](_.get).run
         assertTrue(fetched == Chunk(GroupArtifactVersion(mySkill.groupId, mySkill.artifactId, latest)))
+      .provide(env(Seq(mySkill)))
+    ,
+    test("skill parameters serve only the SkillsJars they name, at the latest version without one"):
+      defer:
+        val port = Server.install(SkillsMcp.routes).run
+        val skills = McpSkillsClient.connect(config(port, ProtocolVersion.V2026_07_28, s"?skill=com.skillsjars:${mySkill.artifactId}")).run
+        val listed = skills.list().run.skills
+        val text = skills.readSkill(skillUri).run.flatMap(_.text)
+        assertTrue(
+          listed.map(_.uri) == Chunk(skillUri),
+          text.exists(_.contains(s"version $latest")),
+        )
+      .provideSome[Scope](env(Seq(mySkill, otherSkill)))
+    ,
+    test("a skill parameter's version is served, fetched once"):
+      defer:
+        val port = Server.install(SkillsMcp.routes).run
+        val query = s"?skill=com.skillsjars:${mySkill.artifactId}:$older&skill=com.skillsjars:${otherSkill.artifactId}"
+        val skills = McpSkillsClient.connect(config(port, ProtocolVersion.V2026_07_28, query)).run
+        val listed = skills.list().run.skills
+        val text = skills.readSkill(skillUri).run.flatMap(_.text)
+        skills.readSkill(skillUri).run
+        val fetched = ZIO.serviceWithZIO[Ref[Chunk[GroupArtifactVersion]]](_.get).run
+        assertTrue(
+          listed.map(_.uri.value).sorted == Chunk("skill://myorg/myrepo/myskill/SKILL.md", "skill://myorg/myrepo/other/SKILL.md"),
+          text.exists(_.contains(s"version $older")),
+          fetched.count(_ == GroupArtifactVersion(mySkill.groupId, mySkill.artifactId, older)) == 1,
+        )
+      .provideSome[Scope](env(Seq(mySkill, otherSkill)))
+    ,
+    test("a skill parameter that isn't a listed SkillsJar, or a version of one, is a 400"):
+      defer:
+        val port = Server.install(SkillsMcp.routes).run
+        val client = ZIO.service[Client].run
+        val statuses = ZIO.foreach(List("com.skillsjars:nope", s"com.skillsjars:${mySkill.artifactId}:9.9.9", "not-coordinates", "a:b:c:d")): skill =>
+          val url = URL.decode(s"http://localhost:$port/mcp").toOption.get.addQueryParam("skill", skill)
+          client.batched(Request.post(url, Body.fromString("{}")).addHeader(Header.ContentType(MediaType.application.json))).map(_.status)
+        .run
+        assertTrue(statuses.forall(_.code == 400))
       .provide(env(Seq(mySkill)))
     ,
   ) @@ TestAspect.withLiveClock

@@ -1,4 +1,5 @@
 import Models.*
+import Versions.*
 import com.jamesward.zio_mavencentral.MavenCentral
 import zio.*
 import zio.direct.*
@@ -12,8 +13,7 @@ import java.io.File
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.file.{Files, LinkOption, Path}
-import java.time.format.DateTimeFormatter
-import java.time.{Instant, ZoneOffset}
+import java.time.ZoneOffset
 import scala.jdk.CollectionConverters.*
 
 /**
@@ -35,34 +35,33 @@ object GitService:
   private val maxDirectories = 20_000
   private val maxLicenseBytes = 1024 * 1024
 
-  // the version of a deploy, `yyyy_MM_dd-<7 hex digits of the commit>`, as extractVersion makes it
-  private val versionPattern = raw"\d{4}_\d{2}_\d{2}-([0-9a-f]{7})".r
+  /** Why a checkout failed. */
+  enum CheckoutFailure:
+    case TimedOut
+    case TagNotFound
+    case Failed(cause: Throwable)
 
-  private def commitFromVersion(version: MavenCentral.Version): Option[String] =
-    version.toString match
-      case versionPattern(commit) => Some(commit)
-      case _ => None
-
-  def cloneAndScan(org: Org, repo: Repo, maybeVersion: Option[MavenCentral.Version] = None): ZIO[Scope, DeployError, RepoInfo] =
+  def cloneAndScan(org: Org, repo: Repo, target: DeployTarget = DeployTarget.Head): ZIO[Scope, DeployError, RepoInfo] =
     defer:
       ZIO.fail(DeployError(org, repo, RepoErrorKind.InvalidName)).unless(Org.isValid(org.toString) && Repo.isValid(repo.toString)).run
-      val maybeCommit = ZIO.foreach(maybeVersion): version =>
-        ZIO.fromOption(commitFromVersion(version)).orElseFail(DeployError(org, repo, RepoErrorKind.InvalidVersion))
-      .run
 
       val tmpDir = ZIO.acquireRelease(
         ZIO.attemptBlocking(Files.createTempDirectory("skillsjars-")).orDie
       )(dir => ZIO.attemptBlocking(deleteTree(dir)).ignoreLogged).run
 
-      val git = checkout(s"https://github.com/$org/$repo.git", tmpDir.toFile, maybeCommit)
+      val git = checkout(s"https://github.com/$org/$repo.git", tmpDir.toFile, target)
         .mapError:
-          case _: java.util.concurrent.TimeoutException => DeployError(org, repo, RepoErrorKind.TooLarge(s"cloning took longer than $cloneTimeout"))
-          case _ => DeployError(org, repo, RepoErrorKind.NotFound)
+          case CheckoutFailure.TimedOut => DeployError(org, repo, RepoErrorKind.TooLarge(s"cloning took longer than $cloneTimeout"))
+          case CheckoutFailure.TagNotFound => DeployError(org, repo, RepoErrorKind.TagNotFound)
+          case CheckoutFailure.Failed(_) => DeployError(org, repo, RepoErrorKind.NotFound)
         .run
 
-      val version = extractVersion(git).run
-      // the version is what the checked out commit's own version is, not whatever the client sent
-      ZIO.fail(DeployError(org, repo, RepoErrorKind.InvalidVersion)).when(maybeVersion.exists(_ != version)).run
+      val version = target match
+        case DeployTarget.Head => datedVersion(git).map(_.version).run
+        // the version is what the checked out commit's own version is, not whatever the client sent
+        case DeployTarget.Commit(requested) =>
+          datedVersion(git).filterOrFail(_ == requested)(DeployError(org, repo, RepoErrorKind.InvalidVersion)).map(_.version).run
+        case DeployTarget.Tag(tag) => tag.version
 
       val skillsDir = File(tmpDir.toFile, "skills")
       val scanRoot = if Files.isDirectory(skillsDir.toPath, LinkOption.NOFOLLOW_LINKS) then skillsDir else tmpDir.toFile
@@ -90,40 +89,51 @@ object GitService:
     def showDuration(enabled: Boolean): Unit = ()
 
   /**
-   * Clone `uri` into `dir`, with links as plain files, at `maybeCommit` (an abbreviated commit id) or
-   * else the default branch's head (a shallow clone). Fails with a TimeoutException after cloneTimeout.
+   * Clone `uri` into `dir`, with links as plain files, at `target`: the default branch's head or a
+   * tag (shallow clones of just that commit) or a commit (with the history). Fails with TimedOut after
+   * cloneTimeout.
    */
-  def checkout(uri: String, dir: File, maybeCommit: Option[String]): IO[Throwable, Git] =
+  def checkout(uri: String, dir: File, target: DeployTarget): IO[CheckoutFailure, Git] =
     ZIO.attemptBlockingInterrupt:
-      val clone = Git.cloneRepository()
-        .setURI(uri)
-        .setDirectory(dir)
-        .setNoCheckout(true)
-        .setTimeout(cloneTimeout.toSeconds.toInt)
-        .setProgressMonitor(Deadline(java.lang.System.nanoTime + cloneTimeout.toNanos))
-      // a commit other than the head needs the history
-      if maybeCommit.isEmpty then clone.setDepth(1)
-      val git = clone.call()
-      val config = git.getRepository.getConfig
-      config.setBoolean(ConfigConstants.CONFIG_CORE_SECTION, null, ConfigConstants.CONFIG_KEY_SYMLINKS, false)
-      config.save()
-      git.reset().setMode(ResetCommand.ResetType.HARD).setRef(maybeCommit.getOrElse("HEAD")).call()
-      git
-    .timeoutFail(java.util.concurrent.TimeoutException())(cloneTimeout)
+      val found = target match
+        // a clone of a tag the repo doesn't have fails like any other clone, so look first
+        case DeployTarget.Tag(tag) =>
+          Git.lsRemoteRepository().setRemote(uri).setTags(true).setHeads(false).setTimeout(cloneTimeout.toSeconds.toInt)
+            .call().asScala.exists(_.getName == tag.ref)
+        case DeployTarget.Head | DeployTarget.Commit(_) => true
+      Option.when(found):
+        val clone = Git.cloneRepository()
+          .setURI(uri)
+          .setDirectory(dir)
+          .setNoCheckout(true)
+          .setTimeout(cloneTimeout.toSeconds.toInt)
+          .setProgressMonitor(Deadline(java.lang.System.nanoTime + cloneTimeout.toNanos))
+        val ref = target match
+          case DeployTarget.Head =>
+            clone.setDepth(1)
+            "HEAD"
+          // a commit other than the head needs the history
+          case DeployTarget.Commit(version) => version.commit
+          case DeployTarget.Tag(tag) =>
+            clone.setDepth(1).setBranch(tag.ref).setBranchesToClone(java.util.List.of(tag.ref))
+            tag.ref
+        val git = clone.call()
+        val config = git.getRepository.getConfig
+        config.setBoolean(ConfigConstants.CONFIG_CORE_SECTION, null, ConfigConstants.CONFIG_KEY_SYMLINKS, false)
+        config.save()
+        git.reset().setMode(ResetCommand.ResetType.HARD).setRef(ref).call()
+        git
+    .mapError(CheckoutFailure.Failed(_))
+    .someOrFail(CheckoutFailure.TagNotFound)
+    .timeoutFail(CheckoutFailure.TimedOut)(cloneTimeout)
 
-  private def extractVersion(git: Git): IO[DeployError, MavenCentral.Version] =
+  private def datedVersion(git: Git): UIO[DatedVersion] =
     ZIO.attemptBlocking:
       val repo = git.getRepository
       val head = repo.resolve("HEAD")
       val walk = RevWalk(repo)
-      val commit = walk.parseCommit(head)
-      val authorDate = commit.getAuthorIdent.getWhenAsInstant
-      val shortHash = head.abbreviate(7).name()
-      val dateStr = DateTimeFormatter.ofPattern("yyyy_MM_dd")
-        .withZone(ZoneOffset.UTC)
-        .format(authorDate)
-      walk.dispose()
-      MavenCentral.Version(s"$dateStr-$shortHash")
+      try DatedVersion(walk.parseCommit(head).getAuthorIdent.getWhenAsInstant.atZone(ZoneOffset.UTC).toLocalDate, head)
+      finally walk.dispose()
     .orDie
 
   def validateNoOverlaps(org: Org, repo: Repo, skills: List[(SkillLocation, File)]): IO[DeployError, Unit] =

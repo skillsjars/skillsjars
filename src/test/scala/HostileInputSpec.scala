@@ -1,4 +1,5 @@
 import Models.*
+import Versions.*
 import com.jamesward.zio_mavencentral.MavenCentral
 import zio.*
 import zio.concurrent.ConcurrentMap
@@ -69,6 +70,11 @@ object HostileInputSpec extends ZIOSpecDefault:
   private def getFrom(client: Client, path: String): Task[String] =
     ZIO.scoped(client.addHeader("X-Forwarded-For", "10.0.0.9").request(Request.get(path)).flatMap(_.body.asString))
 
+  /** Whether a checkout of `repo` at `tag` into `clone` has the tagged commit's SKILL.md, and the later commit's file. */
+  private def checkedOutTag(repo: Path, clone: Path, tag: String): IO[GitService.CheckoutFailure, (Boolean, Boolean)] =
+    GitService.checkout(repo.toUri.toString, clone.toFile, DeployTarget.Tag(GitTag.parse(tag).get))
+      .as((Files.exists(clone.resolve("skills/s/SKILL.md")), Files.exists(clone.resolve("skills/s/later.md"))))
+
   private def failure[R, E, A](effect: ZIO[R, E, A]): URIO[R, Option[E]] = effect.flip.option
 
   def spec = suite("HostileInputSpec")(
@@ -79,7 +85,7 @@ object HostileInputSpec extends ZIOSpecDefault:
           val secret = write(dir, "secret.txt", "server secret")
           gitRepo(dir.resolve("repo"), Map("skills/evil/SKILL.md" -> skillMd), Map("skills/evil/env.txt" -> secret.toString, "skills/evil/up" -> "../.."))
           val clone = dir.resolve("clone")
-          GitService.checkout(dir.resolve("repo").toUri.toString, clone.toFile, None).run
+          GitService.checkout(dir.resolve("repo").toUri.toString, clone.toFile, DeployTarget.Head).run
           val env = clone.resolve("skills/evil/env.txt")
           assertTrue(
             !Files.isSymbolicLink(env),
@@ -94,10 +100,33 @@ object HostileInputSpec extends ZIOSpecDefault:
           assertTrue(errors.forall(_.exists(_.kind == RepoErrorKind.InvalidName)))
       ,
       test("a version that isn't a deploy version is refused before cloning"):
+        val versions = List("9999_12_31-HEAD", "1-main", "2026_02_25-3d59511\nx", "2026_02_25-3d59511-HEAD")
+        assertTrue(versions.forall(v => DeployTarget.parse(Some(v), None) == Left(RepoErrorKind.InvalidVersion)))
+      ,
+      test("a tag that isn't a release tag is refused before cloning"):
+        val tags = List("main", "../v1", "refs/heads/main", "v1.0\nx", "v1.0.0-SNAPSHOT", "v1.0.0^{tree}", "v1.0:x", "v" + "1." * 100 + "0", "-v1")
+        assertTrue(tags.forall(t => DeployTarget.parse(None, Some(t)) == Left(RepoErrorKind.InvalidTag)))
+      ,
+      test("a tag checks out the tagged commit, lightweight or annotated, and a missing tag fails"):
         defer:
-          val versions = List("9999_12_31-HEAD", "1-main", "2026_02_25-3d59511\nx", "2026_02_25-3d59511-HEAD")
-          val errors = ZIO.foreach(versions)(v => ZIO.scoped(failure(GitService.cloneAndScan(Org("anthropics"), Repo("skills"), Some(MavenCentral.Version(v)))))).run
-          assertTrue(errors.forall(_.exists(_.kind == RepoErrorKind.InvalidVersion)))
+          val dir = tempDir.run
+          val repoDir = dir.resolve("repo")
+          gitRepo(repoDir, Map("skills/s/SKILL.md" -> skillMd), Map.empty)
+          val git = Git.open(repoDir.toFile)
+          git.tag().setName("v1.0.0").setAnnotated(false).call()
+          git.tag().setName("v1.0.1").setAnnotated(true).setMessage("v1.0.1").setSigned(false).call()
+          write(repoDir, "skills/s/later.md", "later")
+          git.add().addFilepattern(".").call()
+          git.commit().setMessage("later").setAuthor("a", "a@example.com").setCommitter("a", "a@example.com").setSign(false).call()
+          git.close()
+          val lightweight = checkedOutTag(repoDir, dir.resolve("light"), "v1.0.0").run
+          val annotated = checkedOutTag(repoDir, dir.resolve("annotated"), "v1.0.1").run
+          val missing = failure(checkedOutTag(repoDir, dir.resolve("missing"), "v2.0.0")).run
+          assertTrue(
+            lightweight == (true, false),
+            annotated == (true, false),
+            missing.exists { case GitService.CheckoutFailure.TagNotFound => true; case _ => false },
+          )
       ,
       test("two skills that would be the same artifact are refused"):
         defer:

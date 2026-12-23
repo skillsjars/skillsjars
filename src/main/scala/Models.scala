@@ -113,6 +113,9 @@ object Models:
     case SameArtifact(path1: List[String], path2: List[String])
     case InvalidName
     case InvalidVersion
+    case InvalidTag
+    case TagNotFound
+    case VersionAndTag
     case TooLarge(reason: String)
     case Busy
 

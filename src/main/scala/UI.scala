@@ -90,7 +90,7 @@ object UI:
       copyBlock("setup-prompt", prompt),
       p(`class` := tw"text-sm font-semibold text-indigo-800 mt-4 mb-1", "Option 2: MCP"),
       p(`class` := tw"text-sm text-indigo-700 mb-2",
-        "Connect your agent to the SkillsJars MCP server, which serves the latest version of every SkillsJar as Skills over MCP. Use this with agents that support Skills over MCP.",
+        "Connect your agent to the SkillsJars MCP server, which serves the latest version of every SkillsJar as Skills over MCP, or only the ones you name with skill parameters (see the docs). Use this with agents that support Skills over MCP.",
       ),
       mcpSetupTabs,
     )
@@ -114,9 +114,9 @@ object UI:
 
   val mcpUrl = "https://www.skillsjars.com/mcp"
 
-  private final case class McpClientSetup(id: String, label: String, setup: String, note: Option[String] = None)
+  final case class McpClientSetup(id: String, label: String, setup: String, note: Option[String] = None)
 
-  private lazy val mcpClients: List[McpClientSetup] = List(
+  lazy val mcpClients: List[McpClientSetup] = List(
     McpClientSetup("claude-code", "Claude Code", s"claude mcp add --transport http skillsjars $mcpUrl"),
     McpClientSetup("codex", "Codex", s"codex mcp add skillsjars --url $mcpUrl"),
     McpClientSetup("cursor", "Cursor",
@@ -395,6 +395,17 @@ object UI:
               `class` := tw"w-full px-3 py-2 border border-gray-300 rounded-lg",
             ),
           ),
+          div(
+            `class` := tw"sm:w-40",
+            label(`class` := tw"block text-sm font-medium text-gray-700 mb-1", `for` := "tag", "Tag (optional)"),
+            input(
+              `type` := "text",
+              name := "tag",
+              id := "tag",
+              placeholder := "v1.0.0",
+              `class` := tw"w-full px-3 py-2 border border-gray-300 rounded-lg",
+            ),
+          ),
           button(
             `type` := "submit",
             `class` := tw"px-6 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 cursor-pointer",
@@ -584,7 +595,7 @@ object UI:
           `class` := tw"bg-white rounded-lg shadow p-6 mt-6",
           h3(`class` := tw"text-xl font-bold text-gray-900 mb-3", "Skills over MCP"),
           p(`class` := tw"text-gray-700 mb-4",
-            "SkillsJars.com runs an MCP server that serves the latest version of every SkillsJar listed on the site, with no build changes or extraction step. Use it with agents that support Skills over MCP. The server is stateless (Streamable HTTP) and needs no authentication:",
+            "SkillsJars.com runs an MCP server that serves the latest version of every SkillsJar listed on the site, or only the ones you name (below), with no build changes or extraction step. Use it with agents that support Skills over MCP. The server is stateless (Streamable HTTP) and needs no authentication:",
           ),
           pre(`class` := tw"bg-gray-100 rounded p-3 text-sm font-mono overflow-x-auto mb-4", mcpUrl),
 
@@ -611,7 +622,13 @@ object UI:
             ),
           ),
           p(`class` := tw"text-sm text-gray-500",
-            "Only the latest version of each SkillsJar is served. To pin versions or choose a subset of skills, declare SkillsJars in your build instead (see AI Code Assistants above).",
+            "To serve only some SkillsJars, add a ",
+            code(`class` := tw"bg-gray-100 px-1 rounded", "skill"),
+            " parameter to the URL for each, as groupId:artifactId (its latest version) or groupId:artifactId:version, e.g. ",
+            code(`class` := tw"bg-gray-100 px-1 rounded", s"$mcpUrl?skill=com.skillsjars:addyosmani__agent-skills__api-and-interface-design&skill=com.jamesward:skills"),
+            ". Each must be a SkillsJar listed on this site, and at most ",
+            McpSelection.maxSkills.toString,
+            " may be named.",
           ),
         ),
 
@@ -794,7 +811,13 @@ object UI:
           p(`class` := tw"text-gray-700 mb-4",
             "Push your skills to a public GitHub repository and use the ",
             a(href := "/", `class` := tw"text-blue-600 hover:underline", "Publish a SkillsJar"),
-            " form on the homepage to deploy them to Maven Central.",
+            " form on the homepage to deploy them to Maven Central. Without a tag the version is the date and commit of the default branch's head (",
+            code(`class` := tw"bg-gray-100 px-1 rounded", "2026_02_23-1d154e1"),
+            "). With a release tag such as ",
+            code(`class` := tw"bg-gray-100 px-1 rounded", "v1.2.0"),
+            " it's the tag without the v (",
+            code(`class` := tw"bg-gray-100 px-1 rounded", "1.2.0"),
+            "), and releases are always the latest version, ahead of dated ones.",
           ),
 
           div(
@@ -932,6 +955,9 @@ object UI:
         s"Skills '${path1.mkString("/")}' and '${path2.mkString("/")}' in ${error.org}/${error.repo} would have the same artifact ID. Rename one."
       case RepoErrorKind.InvalidName => "That isn't a GitHub owner and repository name"
       case RepoErrorKind.InvalidVersion => s"That version isn't a commit of ${error.org}/${error.repo}"
+      case RepoErrorKind.InvalidTag => "That isn't a release tag, like v1.2.3 or 1.2.3-rc.1"
+      case RepoErrorKind.TagNotFound => s"That tag isn't in ${error.org}/${error.repo}"
+      case RepoErrorKind.VersionAndTag => "Deploy a version or a tag, not both"
       case RepoErrorKind.TooLarge(reason) => s"${error.org}/${error.repo} is too large to deploy: $reason"
       case RepoErrorKind.Busy => "Other deploys are running. Please try again in a few minutes."
 

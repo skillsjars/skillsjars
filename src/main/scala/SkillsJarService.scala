@@ -36,7 +36,7 @@ object SkillsJarService:
       val all = list.run
       ZIO.fromOption(latestOf(all, groupId, artifactId)).orElseFail(NotFound(groupId, artifactId)).run
 
-  // The head of `versions` is the latest, matching how UI and Markdown pick the version for snippets.
+  // The head of `versions` (Versions.newestFirst) is the latest, matching how UI and Markdown pick the version for snippets.
   def latestOf(skillsJars: Seq[SkillsJar], groupId: MavenCentral.GroupId, artifactId: MavenCentral.ArtifactId): Option[MavenCentral.Version] =
     skillsJars
       .find(sj => sj.groupId == groupId && sj.artifactId == artifactId)
@@ -95,7 +95,7 @@ object SkillsJarService:
   private def fetchSkillsJar(groupId: MavenCentral.GroupId, artifactId: MavenCentral.ArtifactId, securityScanned: Boolean): ZIO[Client & MavenCentralRepo & Scope, Throwable, SkillsJar] =
     defer:
       val versions = MavenCentral.searchVersions(groupId, artifactId)
-        .mapBoth(e => RuntimeException(s"Failed to fetch versions for $artifactId: $e"), _.value).run
+        .mapBoth(e => RuntimeException(s"Failed to fetch versions for $artifactId: $e"), metadata => Versions.newestFirst(metadata.value)).run
       val nameDescAndTools = versions.headOption.fold(ZIO.succeed((artifactId.toString, "", Map.empty[String, String]))): latestVersion =>
         MavenCentral.pom(groupId, artifactId, latestVersion).map: pomXml =>
           val n = (pomXml \ "name").text

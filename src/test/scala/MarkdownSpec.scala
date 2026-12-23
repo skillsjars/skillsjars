@@ -77,6 +77,10 @@ object MarkdownSpec extends ZIOSpecDefault:
           md.contains("AGENTS.md"),
           md.contains("javadocs.dev"),
           md.contains("/latest"),
+          md.contains("## Skills over MCP"),
+          md.contains("(#skills-over-mcp)"),
+          md.contains(s"${UI.mcpUrl}?skill=com.skillsjars:anthropics__skills__pdf&skill=com.jamesward:skills"),
+          UI.mcpClients.forall(client => md.contains(s"### ${client.label}") && md.contains(client.setup)),
         )
     ),
     suite("routes")(

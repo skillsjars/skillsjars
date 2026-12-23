@@ -73,6 +73,10 @@ object Markdown:
         |onto the filesystem, and recording the workflow in `AGENTS.md` so it repeats on every
         |checkout.
         |
+        |If the user asked for MCP, or wants skills without changing the build, follow
+        |[Skills over MCP](#skills-over-mcp) instead: the agent connects to the SkillsJars MCP
+        |server, which serves the skills directly.
+        |
         |## 1. Detect the project's build tool
         |
         |Look at the project root and pick the matching section below:
@@ -299,4 +303,43 @@ object Markdown:
         |    Read the extracted `SKILL.md` files under `.kiro/skills/` and follow any that are
         |    relevant to the task. To add more skills, browse $siteUrl or run `sjm search`, then
         |    `sjm install <artifactId>`.
-        |""".stripMargin
+        |""".stripMargin + "\n" + mcpSetup
+
+  private def mcpSetup: String =
+    val clients = UI.mcpClients.map: client =>
+      val lang = if client.setup.startsWith("{") then "json" else "bash"
+      s"### ${client.label}\n\n```$lang\n${client.setup}\n```\n" + client.note.fold("")(note => s"\n$note\n")
+    s"""|## Skills over MCP
+        |
+        |SkillsJars.com runs a stateless MCP server (Streamable HTTP, no authentication) at
+        |`${UI.mcpUrl}`. It serves skills through the MCP Skills extension (`skills/list`,
+        |`skills/get`, `resources/directory/read`), and to every MCP client as resources: each
+        |skill's `SKILL.md` is in `resources/list`, and `resources/read` reads it and the files
+        |beside it. Nothing is extracted and the build doesn't change.
+        |
+        |### Choose the SkillsJars to serve
+        |
+        |Without parameters the server serves the latest version of every SkillsJar the site lists.
+        |To serve only the ones the project needs, choose them as in step 3 and add a `skill`
+        |parameter for each (at most ${McpSelection.maxSkills}) to the URL: `groupId:artifactId` for its latest
+        |version, or the `groupId:artifactId:version` coordinates from the catalog to pin that
+        |version. For example:
+        |
+        |```
+        |${UI.mcpUrl}?skill=com.skillsjars:anthropics__skills__pdf&skill=com.jamesward:skills
+        |```
+        |
+        |A `skill` that isn't a SkillsJar the site lists, or a version it hasn't published, makes
+        |every request fail with HTTP 400 and a message naming it. Quote the URL in a shell, since
+        |it contains `&`.
+        |
+        |> Security note: Agent Skills can do harmful things. Vet each skill before using it — the
+        |> automated scan on SkillsJars.com is not a substitute for review.
+        |
+        |### Add the server to the agent
+        |
+        |Use the entry for the agent you are, replacing the URL with the one chosen above. Prefer
+        |the project's config file, committed to the repo, so everyone working on it gets the same
+        |skills.
+        |
+        |""".stripMargin + clients.mkString("\n")

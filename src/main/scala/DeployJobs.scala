@@ -1,4 +1,5 @@
 import Models.*
+import Versions.*
 import com.jamesward.zio_mavencentral.MavenCentral
 import com.jamesward.zio_mavencentral.MavenCentral.MavenCentralRepo
 import zio.*
@@ -26,10 +27,10 @@ class DeployJobs(
         ZIO.foreachDiscard(finished.filter((_, at) => at.plus(keep).isBefore(now))): (key, _) =>
           jobs.remove(key) *> finishedAt.remove(key)
 
-  def start[A: Tag](org: Org, repo: Repo, maybeVersion: Option[MavenCentral.Version] = None): ZIO[Deployer[A] & A & Client & MavenCentralRepo & HerokuInference, DeployError, MavenCentral.Version] =
+  def start[A: Tag](org: Org, repo: Repo, target: DeployTarget = DeployTarget.Head): ZIO[Deployer[A] & A & Client & MavenCentralRepo & HerokuInference, DeployError, MavenCentral.Version] =
     defer:
       val versionPromise = Promise.make[DeployError, MavenCentral.Version].run
-      permits.tryWithPermit(cloneAndDeploy[A](org, repo, maybeVersion, versionPromise))
+      permits.tryWithPermit(cloneAndDeploy[A](org, repo, target, versionPromise))
         .someOrElseZIO(versionPromise.fail(DeployError(org, repo, RepoErrorKind.Busy)).unit)
         .disconnect.forkDaemon.run
       versionPromise.await.run
@@ -37,11 +38,11 @@ class DeployJobs(
   def get(org: Org, repo: Repo, version: MavenCentral.Version): UIO[Option[DeployJobStatus]] =
     jobs.get((org, repo, version))
 
-  private def cloneAndDeploy[A: Tag](org: Org, repo: Repo, maybeVersion: Option[MavenCentral.Version], versionPromise: Promise[DeployError, MavenCentral.Version]): ZIO[Deployer[A] & A & Client & MavenCentralRepo & HerokuInference, Nothing, Unit] =
+  private def cloneAndDeploy[A: Tag](org: Org, repo: Repo, target: DeployTarget, versionPromise: Promise[DeployError, MavenCentral.Version]): ZIO[Deployer[A] & A & Client & MavenCentralRepo & HerokuInference, Nothing, Unit] =
     ZIO.scoped:
       defer:
-        val repoInfo = GitService.cloneAndScan(org, repo, maybeVersion).tapError(e => versionPromise.fail(e)).run
-        val version = maybeVersion.getOrElse(repoInfo.version)
+        val repoInfo = GitService.cloneAndScan(org, repo, target).tapError(e => versionPromise.fail(e)).run
+        val version = repoInfo.version
         val key = (org, repo, version)
 
         versionPromise.succeed(version).run

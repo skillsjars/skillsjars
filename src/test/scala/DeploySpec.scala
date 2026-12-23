@@ -136,6 +136,19 @@ object DeploySpec extends ZIOSpecDefault:
           )
       .provide(MockDeployer.layer, Client.default, MavenCentralRepo.live)
       ,
+      test("a tag deploys its commit at the tag's version"):
+        defer:
+          val repoInfo = ZIO.scoped(GitService.cloneAndScan(Org("anomalyco"), Repo("blood"), Versions.DeployTarget.Tag(Versions.GitTag.parse("v0.0.20").get))).run
+          assertTrue(
+            repoInfo.version == MavenCentral.Version("0.0.20"),
+            repoInfo.skills.map(_._1.path) == List(List("blood")),
+          )
+      ,
+      test("a tag the repo doesn't have is TagNotFound"):
+        defer:
+          val error = ZIO.scoped(GitService.cloneAndScan(Org("anomalyco"), Repo("blood"), Versions.DeployTarget.Tag(Versions.GitTag.parse("v999.0.0").get))).flip.run
+          assertTrue(error.kind == RepoErrorKind.TagNotFound)
+      ,
       test("publishes one artifact per skill"):
         // brittle - should be able to specify a commit id for consistency
         ZIO.scoped:
