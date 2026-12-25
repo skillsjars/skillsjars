@@ -37,9 +37,9 @@ lazy val root = (project in file("."))
       "dev.zio" %% "zio-cache"              % "0.4.1",
       "dev.zio" %% "zio-logging"            % "2.5.5",
       "dev.zio" %% "zio-direct"             % "1.0.0-RC7",
-      "dev.zio" %% "zio-http"               % "3.12.0",
-      "com.jamesward" %% "zio-http-mcp"     % "0.16.3",
-      "com.jamesward" %% "zio-mavencentral" % "0.20.0",
+      "dev.zio" %% "zio-http"               % "3.12.1",
+      "com.jamesward" %% "zio-http-mcp"     % "0.16.4",
+      "com.jamesward" %% "zio-mavencentral" % "0.22.0",
       "com.jamesward" %% "zio-http-guard"   % "0.4.2",
       // Previously transitive via zio-mavencentral <= 0.5.4; now declared
       // directly because zio-mavencentral dropped its zip dep.
@@ -74,5 +74,5 @@ lazy val root = (project in file("."))
     // SkillsJars — Agent Skills unpacked onto the filesystem (see AGENTS.md).
     // Declared in the plugin's `Skills` config so they stay off the compile/runtime classpath.
     skillsJarsOutputDir := Some(file(".kiro/skills")),
-    libraryDependencies += "com.jamesward" % "skills" % "0.0.34" % Skills,
+    libraryDependencies += "com.jamesward" % "skills" % "0.0.35" % Skills,
   )
