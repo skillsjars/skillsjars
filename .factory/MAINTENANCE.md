@@ -76,17 +76,18 @@ the owner is a `needs-human` PR or issue, which the factory's daily digest lists
    one by name (for example `select:mcp__sbta__get_latest_version`). Use them for
    the rest of the run, and fall back to the build tool's launcher and `curl` only when they are
    unavailable. Say which one you used.
-1. Read the Skills. They come from the `skills` MCP server (`https://www.skillsjars.com/mcp`,
-   configured in `.mcp.json`), which serves the released Skills this project uses as resources. Read
+1. Read the Skills. They come from the `skills` MCP server (`https://mcp.jamesward.com/`,
+   configured in `.mcp.json`), which serves them as resources. Read
    `skill://jamesward/skills/zen-of-maintenance/SKILL.md` and follow its "Maintenance Routine"
    section, using `AGENTS.md` for this project's commands and documented exceptions. Also read
    `skill://jamesward/skills/zen-of-projects/SKILL.md`: it holds the conventions the routine applies.
    Read the other Skills `AGENTS.md` names the same way when a step needs them; `resources/list`
-   shows every Skill the server has for this project. In Claude Code, read them with
+   shows every Skill the server has. In a Blood project, the `blood` Skill comes from a second
+   server, `blood-skill`, read the same way. In Claude Code, read them with
    `ReadMcpResourceTool` and list them with `ListMcpResourcesTool`, server `skills` (both are
    deferred: load them with ToolSearch `select:ReadMcpResourceTool,ListMcpResourcesTool`). Scheduled
    routines don't load MCP skills as Skills, so read them as resources even when a Skill tool lists
    them. If the server is missing or a read fails, try once more; if it still fails, follow the stop
-   rule above and quote the error. While an unreleased version of a Skill is being tested,
+   rule above and quote the error. While an unmerged version of a Skill is being tested,
    `.factory/skills/<skill>/SKILL.md` exists (for example
    `.factory/skills/zen-of-maintenance/SKILL.md`). Read that file instead, and don't delete it.
