@@ -61,6 +61,10 @@ lazy val root = (project in file("."))
 
     Test / run / mainClass := Some("TestApp"),
 
+    // Serial GC: on the 512 MB dyno, with heroku/jvm's -Xmx300m, G1's ~55 MB of native structures put the process at
+    // the quota once the heap had grown to its max (R14, #95). Added to the buildpack's JAVA_OPTS by the launcher.
+    Universal / javaOptions += "-J-XX:+UseSerialGC",
+
     // The pages' stylesheet: Tailwind compiled in the build (tailwind4s) from src/main/tailwind/skillsjars.css, for
     // the classes of the pages and of their script (the linked skillsjars.js, one of the resources), into the
     // resources served as /static
