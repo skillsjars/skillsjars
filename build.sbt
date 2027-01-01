@@ -19,7 +19,7 @@ scalacOptions ++= Seq(
 
 scalaVersion := "3.10.1"
 
-val zioVersion = "2.1.28"
+val zioVersion = "2.2.0"
 
 lazy val client = project in file("client")
 
@@ -39,11 +39,11 @@ lazy val root = (project in file("."))
       "dev.zio" %% "zio-direct"             % "1.0.0-RC7",
       "dev.zio" %% "zio-http"               % "3.12.1",
       "com.jamesward" %% "zio-http-mcp"     % "0.16.4",
-      "com.jamesward" %% "zio-mavencentral" % "0.22.0",
+      "com.jamesward" %% "zio-mavencentral" % "0.22.1",
       "com.jamesward" %% "zio-http-guard"   % "0.4.2",
       // Previously transitive via zio-mavencentral <= 0.5.4; now declared
       // directly because zio-mavencentral dropped its zip dep.
-      "dev.zio" %% "zio-streams-compress-zip" % "3.0.2",
+      "dev.zio" %% "zio-streams-compress-zip" % "3.0.4",
 
       "org.eclipse.jgit" % "org.eclipse.jgit" % "8.0.0.202612020050-r",
 
