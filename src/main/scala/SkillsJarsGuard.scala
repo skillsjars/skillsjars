@@ -44,7 +44,8 @@ object SkillsJarsGuard:
   /**
    * `routes` (and, since zio-http-guard 0.4.1, every path they don't serve) behind the guard, with the request logger (and what identifies a client) inside it and
    * the request id outside it, so the request-served line carries `request_id` and the guard's
-   * annotations.
+   * annotations. `sandbox` logs a route's defect inside both, so its line has them too; the server
+   * then finds a plain 500 and doesn't log it again.
    */
   def apply[Env, Err](routes: Routes[Env, Err]): Routes[Env & Guard, Err] =
-    routes @@ Middleware.requestLogging(loggedRequestHeaders = ClientId.identifyingHeaders) @@ AppLogging.requestId @@ Guard.fromEnvironment
+    routes.transform[Env](_.sandbox) @@ Middleware.requestLogging(loggedRequestHeaders = ClientId.identifyingHeaders) @@ AppLogging.requestId @@ Guard.fromEnvironment

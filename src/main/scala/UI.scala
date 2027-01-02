@@ -969,6 +969,7 @@ object UI:
       case RepoErrorKind.VersionAndTag => "Deploy a version or a tag, not both"
       case RepoErrorKind.TooLarge(reason) => s"${error.org}/${error.repo} is too large to deploy: $reason"
       case RepoErrorKind.Busy => "Other deploys are running. Please try again in a few minutes."
+      case RepoErrorKind.Unexpected => "The deploy failed unexpectedly. Please try again later."
 
     page(
       "Deploy Error",

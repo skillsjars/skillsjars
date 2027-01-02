@@ -59,11 +59,19 @@ object SkillsJarService:
   private def fetchAllSkillsJars: ZIO[Client & MavenCentralRepo, ServiceError, Seq[SkillsJar]] =
     ZIO.scoped:
       defer:
-        val sources = loadSources.catchAll(e => ZIO.succeed(List(SkillsJarSource(Models.groupId, None, Nil, true)))).run
+        val sources = loadSources
+          .tapError(e => ZIO.logErrorCause(s"application.conf's SkillsJars sources can't be read; listing only ${Models.groupId}", Cause.fail(e)))
+          .catchAll(_ => ZIO.succeed(List(SkillsJarSource(Models.groupId, None, Nil, true)))).run
         val allResults = ZIO.foreachPar(sources): source =>
-          fetchForSource(source).catchAll(_ => ZIO.succeed(Seq.empty[SkillsJar]))
+          fetchForSource(source)
+            .tapError(e => AppLogging.failure(s"listing the SkillsJars of ${source.groupId} failed", e))
+            .option.map(source -> _)
         .run
-        allResults.flatten
+        // without a whole group (or any source at all) the list would say that published skills don't exist, for
+        // the hour it's cached; a failure isn't cached
+        val groupFailed = allResults.exists((source, result) => source.artifactId.isEmpty && result.isEmpty)
+        ZIO.fail(ServiceError.FetchFailed("Maven Central could not be read")).when(groupFailed || allResults.forall(_._2.isEmpty)).run
+        allResults.flatMap(_._2).flatten
 
   private def fetchForSource(source: SkillsJarSource): ZIO[Client & MavenCentralRepo & Scope, Throwable, Seq[SkillsJar]] =
     source.artifactId match
@@ -75,13 +83,21 @@ object SkillsJarService:
           // replace the per-call `retryOnServerError` we used in 0.8.x — transient
           // 5xx / 429 / 403 are now handled inside the repo layer.
           val entries = MavenCentral.searchArtifacts(source.groupId)
-            .map(_.value.filterNot(source.isExcluded))
-            .catchAll(_ => ZIO.succeed(Seq.empty[MavenCentral.ArtifactId]))
+            .mapBoth(
+              {
+                case e: Throwable => e
+                case _: MavenCentral.GroupIdNotFoundError => RuntimeException(s"${source.groupId} isn't on Maven Central")
+              },
+              _.value.filterNot(source.isExcluded),
+            )
             .run
           val results = ZIO.foreachPar(entries): entry =>
             ZIO.scoped:
-              fetchSkillsJar(source.groupId, entry, source.securityScanned).map(Some(_)).catchAll(_ => ZIO.none)
+              fetchSkillsJar(source.groupId, entry, source.securityScanned)
+                .tapError(e => ZIO.logWarningCause(s"skipping ${source.groupId}:$entry, which can't be read", Cause.fail(e)))
+                .option
           .run
+          ZIO.fail(java.io.IOException(s"none of the ${entries.size} SkillsJars could be read")).when(entries.nonEmpty && results.forall(_.isEmpty)).run
           results.flatten
 
   private def extractAllowedTools(pomXml: scala.xml.Elem): Map[String, String] =
@@ -95,13 +111,22 @@ object SkillsJarService:
   private def fetchSkillsJar(groupId: MavenCentral.GroupId, artifactId: MavenCentral.ArtifactId, securityScanned: Boolean): ZIO[Client & MavenCentralRepo & Scope, Throwable, SkillsJar] =
     defer:
       val versions = MavenCentral.searchVersions(groupId, artifactId)
-        .mapBoth(e => RuntimeException(s"Failed to fetch versions for $artifactId: $e"), metadata => Versions.newestFirst(metadata.value)).run
+        .mapBoth(
+          {
+            case e: Throwable => e
+            case _: MavenCentral.GroupIdOrArtifactIdNotFoundError => RuntimeException(s"$groupId:$artifactId isn't on Maven Central")
+          }, metadata => Versions.newestFirst(metadata.value)).run
       val nameDescAndTools = versions.headOption.fold(ZIO.succeed((artifactId.toString, "", Map.empty[String, String]))): latestVersion =>
         MavenCentral.pom(groupId, artifactId, latestVersion).map: pomXml =>
           val n = (pomXml \ "name").text
           val d = (pomXml \ "description").text
           val tools = extractAllowedTools(pomXml)
           (if n.nonEmpty then n else artifactId.toString, if d.nonEmpty then d else "", tools)
-        .catchAll(_ => ZIO.succeed((artifactId.toString, "", Map.empty[String, String])))
+        .catchAll: e =>
+          val cause = e match
+            case t: Throwable => Cause.fail(t)
+            case notFound: MavenCentral.NotFoundError => Cause.fail(notFound)
+          ZIO.logWarningCause(s"the POM of $groupId:$artifactId:$latestVersion can't be read; listing it without its description", cause)
+            .as((artifactId.toString, "", Map.empty[String, String]))
       .run
       SkillsJar(groupId, artifactId, versions, nameDescAndTools._1, nameDescAndTools._2, securityScanned, nameDescAndTools._3)

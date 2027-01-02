@@ -12,6 +12,9 @@ trait HerokuInference:
 object HerokuInference:
   private val timeout = 2.minutes
 
+  // a refused key or a model the add-on doesn't have: no scan passes until someone fixes it
+  private val refusals = Set(401, 403, 404)
+
   case class Message(role: String = "user", content: String) derives Schema
 
   case class InferenceRequest(model: String, messages: List[Message]) derives Schema
@@ -68,26 +71,37 @@ object HerokuInference:
           val client = authorized.run
           val inferenceRequest = InferenceRequest(model, List(Message("system", system), Message("user", user)))
           val resp = client.post("/v1/chat/completions")(Body.json(inferenceRequest))
-            .timeoutFail(RuntimeException(s"Inference request timed out after $timeout"))(timeout).run
+            .timeoutFail(java.util.concurrent.TimeoutException(s"Inference request timed out after $timeout"))(timeout)
+            .tapError(logFailure).run
           if !resp.status.isSuccess then
             // the prompt is a file an anonymous deployer wrote, so it isn't logged, and an error an
             // attacker can cause (a file over the model's context) is a warning
+            ZIO.logFatal(s"Security scans fail: the inference add-on answers ${resp.status.code} for model $model")
+              .when(refusals.contains(resp.status.code)).run
             val errorBody = resp.body.asString.map(_.take(1000)).run
             ZIO.logWarning(s"Inference request failed: status ${resp.status}, prompt ${user.length} chars: $errorBody").run
             ZIO.fail(RuntimeException(s"Inference request failed with status ${resp.status}: $errorBody")).run
           else
-            resp.body.asJson[MessageResponse].run
+            resp.body.asJson[MessageResponse].tapError(logFailure).run
 
-    /** Logs an ERROR when the add-on doesn't offer `model` for chat, as every scan would then fail. */
+    /** Only the exception's class: its message can quote the answer, which is about a file an anonymous deployer wrote. */
+    private def logFailure(e: Throwable): UIO[Unit] =
+      val message = s"Inference request to model $model failed: ${e.getClass.getName}"
+      if AppLogging.isTransient(e) then ZIO.logWarning(message) else ZIO.logError(message)
+
+    /** Logs a FATAL when the add-on doesn't offer `model` for chat, as every scan would then fail. */
     def checkModel: URIO[Client, Unit] =
       ZIO.scoped:
         for
           client    <- authorized
           resp      <- client.get("/available-models").timeoutFail(RuntimeException("timed out"))(30.seconds)
           available <- if resp.status.isSuccess then resp.body.asJson[List[AvailableModel]]
-                       else ZIO.fail(RuntimeException(s"status ${resp.status}"))
+                       else
+                         ZIO.logFatal(s"Security scans will fail: the inference add-on answers ${resp.status.code}. Check INFERENCE_KEY.")
+                           .when(resp.status.code == 401 || resp.status.code == 403) *>
+                           ZIO.fail(RuntimeException(s"status ${resp.status}"))
           _         <- unavailable(model, available).fold(ZIO.logInfo(s"Security scan model: $model"))(reason =>
-                         ZIO.logError(s"Security scans will fail: $reason. Set SECURITY_SCAN_MODEL to one it offers."))
+                         ZIO.logFatal(s"Security scans will fail: $reason. Set SECURITY_SCAN_MODEL to one it offers."))
         yield ()
       .catchAllCause(cause => ZIO.logWarningCause(s"Couldn't check the security scan model $model against the inference add-on", cause))
 

@@ -122,8 +122,14 @@ trait Deployer[Env]:
           .flatMap(ZStream.fromChunk)
           .map: (name, content) =>
             (ArchiveEntry(name = name), ZStream.fromChunk(content))
-          .via(ZipArchiver.archive.mapError(t => DeployJobError.PublishFailed(s"Failed to create ZIP: ${t.getMessage}")))
+          .mapError(Right(_))
+          .via(ZipArchiver.archive.mapError(Left(_)))
           .runCollect
+          .catchAll:
+            case Left(t: Throwable) =>
+              ZIO.logErrorCause(s"creating the ZIP of $org/$repo $version failed", Cause.fail(t)) *>
+                ZIO.fail(DeployJobError.PublishFailed(s"Failed to create ZIP: ${t.getMessage}"))
+            case Right(e: DeployJobError) => ZIO.fail(e)
           .run
 
       val results = resultsRef.get.run
@@ -146,16 +152,24 @@ class LiveDeployer(
 
   override def upload(filename: String, bytes: Chunk[Byte]): ZIO[Sonatype, DeployJobError, Unit] =
     MavenCentral.Deploy.uploadVerifyAndPublish(filename, bytes.toArray)
-      // Sonatype's response body is logged, not shown on the deploy's public page
-      .tapError(e => ZIO.logWarning(s"publishing $filename failed: ${e.getMessage}"))
+      .tapError(Deployer.logPublishFailure(filename, _))
       .orElseFail(DeployJobError.PublishFailed("Maven Central didn't accept the upload. Please try again later."))
 
   override def ascSign(toSign: Chunk[Byte]): IO[DeployJobError, Option[Chunk[Byte]]] =
     signer.ascSign(toSign)
+      .tapError(e => ZIO.logErrorCause("signing an artifact failed", Cause.fail(e)))
       .mapError(e => DeployJobError.PublishFailed(s"Signing failed: ${e.getMessage}"))
 
 
 object Deployer:
+
+  /**
+   * Sonatype's response body is only logged as a warning, and not shown on the deploy's public page: it can quote
+   * what the skill's author wrote. What needs a fix (a refused token, a rejected bundle) is an ERROR without it.
+   */
+  def logPublishFailure(filename: String, e: Throwable): UIO[Unit] =
+    ZIO.logWarning(s"publishing $filename failed: ${e.getMessage}") *>
+      ZIO.logError(s"publishing $filename failed: ${e.getClass.getName}").unless(AppLogging.isTransient(e)).unit
 
   private val signerLayer: ZLayer[Any, Nothing, MavenCentral.Signer] =
     ZLayer.fromZIO:

@@ -16,15 +16,13 @@ object App extends ZIOAppDefault:
     val buildTool = maybeBuildTool.getOrElse(BuildTool.Maven)
     query.fold(SkillsJarService.list)(SkillsJarService.search)
       .map(Endpoints.SearchResults(query, _, buildTool))
-      .tapErrorCause(cause => ZIO.logErrorCause(s"search failed q=$query", cause))
 
   private def latestHandler(groupId: MavenCentral.GroupId, artifactId: MavenCentral.ArtifactId): ZIO[SkillsJarCache, SkillsJarService.ServiceError | SkillsJarService.NotFound, Endpoints.LatestVersion] =
     SkillsJarService.latest(groupId, artifactId)
       .map(Endpoints.LatestVersion(groupId, artifactId, _))
-      .tapErrorCause: cause =>
-        cause.failureOption match
-          case Some(_: SkillsJarService.NotFound) => ZIO.logWarning(s"latest not found $groupId:$artifactId")
-          case _ => ZIO.logErrorCause(s"latest failed $groupId:$artifactId", cause)
+      .tapError:
+        case _: SkillsJarService.NotFound => ZIO.logWarning(s"latest not found $groupId:$artifactId")
+        case _: SkillsJarService.ServiceError => ZIO.unit // SkillsJarService logged why
 
   /**
    * Whether a browser sent the request from another site's page: such a page could make every

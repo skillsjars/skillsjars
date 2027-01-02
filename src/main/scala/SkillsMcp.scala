@@ -71,7 +71,7 @@ object SkillsMcp:
 
   private val catalog: ZIO[SkillsJarCache, McpSkillsSourceError, Seq[Models.SkillsJar]] =
     SkillsJarService.list
-      .tapError(e => ZIO.logError(s"MCP skills: listing SkillsJars failed: $e"))
+      // SkillsJarService logged why
       .orElseFail(McpSkillsSourceError.Internal("SkillsJars could not be fetched from Maven Central"))
 
   /** The skills the current request serves ([[McpSelection.current]]). */

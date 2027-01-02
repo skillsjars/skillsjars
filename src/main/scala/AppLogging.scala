@@ -1,3 +1,4 @@
+import com.jamesward.zio_mavencentral.MavenCentral
 import zio.*
 import zio.http.*
 import zio.logging.{ConsoleLoggerConfig, LogFilter, LogFormat, consoleJsonLogger}
@@ -34,3 +35,21 @@ object AppLogging:
   val requestId: Middleware[Any] =
     Middleware.logAnnotate((request: Request) =>
       request.headers.get("X-Request-ID").map(LogAnnotation("request_id", _)).toSet)
+
+  /** Trouble elsewhere that passes by itself (rate limits, 5xx, timeouts, lost connections): a `WARN`, as heroku-ops alerts on `ERROR`. */
+  def isTransient(t: Throwable): Boolean =
+    t match
+      case _: MavenCentral.TemporaryServerError => true
+      case _: java.io.FileNotFoundException | _: java.nio.file.FileSystemException => false
+      // the rest of java.io is the network, except for a full disk, which has no type of its own
+      case e: java.io.IOException => !Option(e.getMessage).exists(_.contains("No space left"))
+      case _: java.util.concurrent.TimeoutException => true
+      case _: io.netty.channel.ChannelException | _: io.netty.handler.codec.PrematureChannelClosureException => true
+      // zio-mavencentral reports these two as plain exceptions
+      case e: IllegalStateException => Option(e.getMessage).exists(_.matches("(?s)Sonatype request failed \\D*(429|5\\d\\d)\\b.*"))
+      case e: RuntimeException => Option(e.getMessage).exists(_.startsWith("Timed out waiting for deployment"))
+      case _ => false
+
+  /** Logs a failure with its cause, for causes without text an anonymous deployer wrote. */
+  def failure(message: String, t: Throwable): UIO[Unit] =
+    if isTransient(t) then ZIO.logWarningCause(message, Cause.fail(t)) else ZIO.logErrorCause(message, Cause.fail(t))

@@ -28,9 +28,17 @@ class DeployJobs(
           jobs.remove(key) *> finishedAt.remove(key)
 
   def start[A: Tag](org: Org, repo: Repo, target: DeployTarget = DeployTarget.Head): ZIO[Deployer[A] & A & Client & MavenCentralRepo & HerokuInference, DeployError, MavenCentral.Version] =
+    inBackground(org, repo)(cloneAndDeploy[A](org, repo, target, _))
+
+  /** Runs `deploy` past the request that starts it, and waits only until it completes its promise with the version. */
+  def inBackground[R](org: Org, repo: Repo)(deploy: Promise[DeployError, MavenCentral.Version] => URIO[R, Unit]): ZIO[R, DeployError, MavenCentral.Version] =
     defer:
       val versionPromise = Promise.make[DeployError, MavenCentral.Version].run
-      permits.tryWithPermit(cloneAndDeploy[A](org, repo, target, versionPromise))
+      // a defect before there is a version must end the wait for it too
+      val safeDeploy = deploy(versionPromise).catchAllDefect: defect =>
+        ZIO.logErrorCause(s"deploy of $org/$repo died", Cause.die(defect)) *>
+          versionPromise.fail(DeployError(org, repo, RepoErrorKind.Unexpected)).unit
+      permits.tryWithPermit(safeDeploy)
         .someOrElseZIO(versionPromise.fail(DeployError(org, repo, RepoErrorKind.Busy)).unit)
         .disconnect.forkDaemon.run
       versionPromise.await.run
@@ -102,9 +110,10 @@ class DeployJobs(
             val allResults = allSkipped.map((name, error) => name -> SkillResult.Skipped(error)) ++ deployResults
             finish(key, DeployJobStatus.Done(allResults)).run
         done.run
-    .timeoutFail(DeployJobError.PublishFailed(s"The deploy took longer than ${DeployJobs.deployTimeout}"))(DeployJobs.deployTimeout)
+    .timeoutFail(DeployJobs.timedOut)(DeployJobs.deployTimeout)
     .catchAll: (error: DeployJobError) =>
-      finish(key, DeployJobStatus.Failed(error))
+      ZIO.logWarning(s"deploy of $org/$repo $version took longer than ${DeployJobs.deployTimeout}").when(error eq DeployJobs.timedOut) *>
+        finish(key, DeployJobStatus.Failed(error))
     // a defect still ends the job, so its version can be deployed again
     .catchAllDefect: defect =>
       ZIO.logErrorCause(s"deploy of $org/$repo $version died", Cause.die(defect)) *>
@@ -115,6 +124,7 @@ object DeployJobs:
 
   val concurrentDeploys = 2
   val deployTimeout: Duration = 15.minutes
+  private val timedOut: DeployJobError = DeployJobError.PublishFailed(s"The deploy took longer than $deployTimeout")
 
   type Key = (Org, Repo, MavenCentral.Version)
 

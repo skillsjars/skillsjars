@@ -50,6 +50,9 @@ object GitService:
       )(dir => ZIO.attemptBlocking(deleteTree(dir)).ignoreLogged).run
 
       val git = checkout(s"https://github.com/$org/$repo.git", tmpDir.toFile, target)
+        .tapError:
+          case CheckoutFailure.Failed(cause) => logCheckoutFailure(org, repo, cause)
+          case CheckoutFailure.TimedOut | CheckoutFailure.TagNotFound => ZIO.unit
         .mapError:
           case CheckoutFailure.TimedOut => DeployError(org, repo, RepoErrorKind.TooLarge(s"cloning took longer than $cloneTimeout"))
           case CheckoutFailure.TagNotFound => DeployError(org, repo, RepoErrorKind.TagNotFound)
@@ -72,12 +75,24 @@ object GitService:
       ZIO.fail(DeployError(org, repo, RepoErrorKind.NoSkillsDirectory)).when(skillLocations.isEmpty).run
       validateNoOverlaps(org, repo, skillLocations).run
 
-      val licenses = ZIO.attemptBlocking:
-        val ghLicenses = fetchGitHubLicense(org, repo)
+      val ghLicenses = fetchGitHubLicense(org, repo).run
+      val licenses =
         if ghLicenses.nonEmpty then ghLicenses
-        else detectLicenses(tmpDir.toFile)
-      .orDie.run
+        else ZIO.attemptBlocking(detectLicenses(tmpDir.toFile)).orDie.run
       RepoInfo(skillLocations, version, licenses)
+
+  /**
+   * The client is told "not found" whatever the failure. That's true, and nothing to log a problem for, when GitHub
+   * says so (it asks for a login when a repo is private or missing). A cause can quote paths in the repo, so the
+   * ERROR for this machine's own trouble has only what it is.
+   */
+  def logCheckoutFailure(org: Org, repo: Repo, failure: Throwable): UIO[Unit] =
+    val messages = Iterator.iterate(failure)(_.getCause).takeWhile(_ != null).take(10).toList.flatMap(e => Option(e.getMessage))
+    def says(texts: String*) = texts.find(text => messages.exists(_.contains(text)))
+    if says("Authentication is required", "not authorized", "not found", "Invalid remote").isDefined then ZIO.logInfo(s"$org/$repo isn't a public GitHub repository")
+    else
+      ZIO.logWarningCause(s"cloning $org/$repo failed", Cause.fail(failure)) *>
+        ZIO.foreachDiscard(says("No space left on device", "Too many open files", "Read-only file system"))(reason => ZIO.logError(s"cloning $org/$repo failed: $reason"))
 
   /** A ProgressMonitor that cancels the clone once `deadline` (java.lang.System.nanoTime) has passed. */
   private class Deadline(deadline: Long) extends ProgressMonitor:
@@ -184,8 +199,8 @@ object GitService:
   // a token with no scopes (public data only): 5,000 requests an hour instead of 60
   private val gitHubToken: Option[String] = Option(java.lang.System.getenv("GITHUB_TOKEN")).filter(_.nonEmpty)
 
-  def fetchGitHubLicense(org: Org, repo: Repo): List[License] =
-    try
+  def fetchGitHubLicense(org: Org, repo: Repo): UIO[List[License]] =
+    ZIO.attemptBlocking:
       val client = HttpClient.newBuilder().connectTimeout(gitHubTimeout).build()
       val builder = HttpRequest.newBuilder()
         .uri(URI.create(s"https://api.github.com/repos/$org/$repo/license"))
@@ -194,20 +209,27 @@ object GitService:
         .GET()
       // without a token GitHub allows 60 requests an hour per IP, after which licences come from files only
       gitHubToken.foreach(token => builder.header("Authorization", s"Bearer $token"))
-      val request = builder.build()
-      val response = client.send(request, HttpResponse.BodyHandlers.ofString())
-      if response.statusCode() == 200 then
-        response.body().asNode.toOption.toList.flatMap:
-          case MappingNode(m, _) =>
-            m.collectFirst:
-              case (ScalarNode("license", _), MappingNode(licenseMap, _)) =>
-                licenseMap.collectFirst:
-                  case (ScalarNode("spdx_id", _), ScalarNode(id, _)) if id != "NOASSERTION" => id
-            .flatten.flatMap(Models.licenseFromSpdxId).toList
-          case _ => Nil
-      else Nil
-    catch
-      case _: Exception => Nil
+      val response = client.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+      (response.statusCode(), response.body())
+    .flatMap(gitHubLicenses(org, repo, _, _))
+    .catchAll(e => ZIO.logWarningCause(s"GitHub's license of $org/$repo can't be read; using its files", Cause.fail(e)).as(Nil))
+
+  /** The licenses in an answer of GitHub's license API. */
+  def gitHubLicenses(org: Org, repo: Repo, status: Int, body: String): Task[List[License]] =
+    status match
+      case 200 =>
+        ZIO.attempt:
+          body.asNode.toOption.toList.flatMap:
+            case MappingNode(m, _) =>
+              m.collectFirst:
+                case (ScalarNode("license", _), MappingNode(licenseMap, _)) =>
+                  licenseMap.collectFirst:
+                    case (ScalarNode("spdx_id", _), ScalarNode(id, _)) if id != "NOASSERTION" => id
+              .flatten.flatMap(Models.licenseFromSpdxId).toList
+            case _ => Nil
+      case 404 => ZIO.succeed(Nil) // no license file GitHub recognizes
+      case 401 => ZIO.logError("GitHub refuses GITHUB_TOKEN (401), so licenses come from files only").as(Nil)
+      case _ => ZIO.logWarning(s"GitHub answered $status for the license of $org/$repo; using its files").as(Nil)
 
   private def detectLicenseType(content: String): Option[String] =
     val lower = content.toLowerCase

@@ -118,6 +118,8 @@ object Models:
     case VersionAndTag
     case TooLarge(reason: String)
     case Busy
+    // a bug here, logged as an ERROR
+    case Unexpected
 
   // these are errors that can happen after the DeployJob is created
   enum DeployJobError:
